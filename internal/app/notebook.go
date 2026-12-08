@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/masumedb/masume/internal/core"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/hist"
 	"github.com/masumedb/masume/internal/notebook"
 	"github.com/masumedb/masume/internal/present"
@@ -23,8 +24,8 @@ type NotebookCell struct {
 	Fence  string
 	Attrs  []notebook.Attribute
 	Editor *EditorBuffer
-	// What this cell keeps of the view of its own result: the view, the cursors, and the
-	// sort and the filter that are part of the statement the run sends.
+	// The view of its own result and the sort and the filter that are part of the statement
+	// the run sends.
 	State CellViewState
 	// True while the source and the result of the cell are folded away.
 	Folded bool
@@ -69,16 +70,16 @@ func (cell *NotebookCell) BuildTitle() string {
 	case notebook.CellChart:
 		return notebook.NameChart(notebook.ReadChart(notebook.Cell{Attrs: cell.Attrs}))
 	case notebook.CellText:
-		return present.SafeText(readFirstLine(cell.Editor.Text))
+		return format.SafeText(readFirstLine(cell.Editor.Text))
 	}
 	if named := statement.FindQueryName(cell.Editor.Text); named != "" {
-		return present.SafeText(named)
+		return format.SafeText(named)
 	}
 	written := strings.TrimSpace(core.CollapseWhitespace(cell.Editor.Text))
 	if written == "" {
 		return "empty"
 	}
-	return present.SafeText(written)
+	return format.SafeText(written)
 }
 
 // readFirstLine returns the first line that holds something.
@@ -130,10 +131,8 @@ type Notebook struct {
 	Focused int
 	// True while the caret is inside the focused cell.
 	Editing bool
-	// How far the list has scrolled.
-	Offset int
-	// True after the wheel moved the list away from the focused cell.
-	Rolled bool
+	// ChartForm is the form of the chart cell being edited, or nil.
+	ChartForm *ChartRequest
 	// True after an edit the file does not hold yet.
 	Dirty bool
 	// True while the run of this notebook holds a transaction of its own.
@@ -319,10 +318,10 @@ func BuildChatNotebook(messages []ChatMessage) notebook.Notebook {
 	for _, message := range messages {
 		if message.Role == hist.ChatRoleUser {
 			book.Cells = append(book.Cells, notebook.Cell{
-				Kind: notebook.CellText, Source: "**Question** " + oneLine(message.Content),
+				Kind: notebook.CellText, Source: "**Question** " + collapseLine(message.Content),
 			})
 			if book.Title == "" {
-				book.Title = present.TruncateText(oneLine(message.Content), chatTitleWidth)
+				book.Title = present.TruncateText(collapseLine(message.Content), chatTitleWidth)
 			}
 			continue
 		}
@@ -347,8 +346,7 @@ func BuildChatNotebook(messages []ChatMessage) notebook.Notebook {
 // chatTitleWidth is how much of the first question becomes the title.
 const chatTitleWidth = 48
 
-// oneLine returns the text as one line.
-func oneLine(text string) string {
+func collapseLine(text string) string {
 	return strings.TrimSpace(core.CollapseWhitespace(text))
 }
 
@@ -394,9 +392,8 @@ func BuildReplyNotebook(reply, title string) notebook.Notebook {
 }
 
 // CellViewState is everything one cell keeps about the view of its own result: which view
-// is drawn, where the cursors stand, and what the grid holds over it. The tab holds the
-// state of the focused cell, and the cells hold the rest, so a sort of one cell reaches no
-// other cell.
+// is drawn, and what the grid holds over it. The tab holds the state of the focused cell,
+// and the cells hold the rest, so a sort of one cell reaches no other cell.
 type CellViewState struct {
 	View     ResultView
 	ViewData PaneContent
@@ -405,30 +402,12 @@ type CellViewState struct {
 	Sort   []core.SortState
 	Filter []core.FilterStep
 
-	GridRow          int
-	GridColumn       int
-	GridRowOffset    int
-	GridColumnOffset int
-	GridRolled       bool
-	GridColumnRolled bool
-	GridColumnKey    string
-	Frozen           map[int]bool
-	ColumnWidths     map[int]int
-	ColumnOrder      []int
-	HiddenColumns    map[int]bool
-	Unmasked         bool
-	Screen           present.ScreenFilter
-
-	DetailOffset       int
-	DetailColumnOffset int
-	Opened             map[string]bool
-	TreeRow            int
-	TreeRowOffset      int
-	TreeRolled         bool
-
-	EditorRowOffset    int
-	EditorColumnOffset int
-	EditorRolled       bool
+	Frozen        map[int]bool
+	ColumnOrder   []int
+	HiddenColumns map[int]bool
+	Unmasked      bool
+	Screen        present.ScreenFilter
+	Opened        map[string]bool
 
 	Find FindState
 
@@ -445,7 +424,7 @@ type CellViewState struct {
 // NewCellViewState returns the view state of a cell that was never focused.
 func NewCellViewState() CellViewState {
 	return CellViewState{
-		View: DefaultView, Frozen: map[int]bool{}, ColumnWidths: map[int]int{},
+		View: DefaultView, Frozen: map[int]bool{},
 		Opened: map[string]bool{}, Screen: present.NoScreenFilter(),
 		Pending:  core.NewPendingChanges(),
 		ViewData: PaneContent{Kind: DataIdle, Reason: idleCellReason},
@@ -460,19 +439,8 @@ func ReadCellView(tab *Tab) CellViewState {
 	return CellViewState{
 		View: tab.View, ViewData: tab.ViewData, RawPlan: tab.RawPlan,
 		Sort: tab.Sort, Filter: tab.Filter,
-		GridRow: tab.GridRow, GridColumn: tab.GridColumn,
-		GridRowOffset: tab.GridRowOffset, GridColumnOffset: tab.GridColumnOffset,
-		GridRolled: tab.GridRolled, GridColumnRolled: tab.GridColumnRolled,
-		GridColumnKey: tab.GridColumnKey,
-		Frozen:        tab.Frozen, ColumnWidths: tab.ColumnWidths,
-		ColumnOrder: tab.ColumnOrder, HiddenColumns: tab.HiddenColumns,
-		Unmasked: tab.Unmasked, Screen: tab.Screen,
-		DetailOffset: tab.DetailOffset, DetailColumnOffset: tab.DetailColumnOffset,
-		Opened:  tab.Opened,
-		TreeRow: tab.TreeRow, TreeRowOffset: tab.TreeRowOffset,
-		TreeRolled:         tab.TreeRolled,
-		EditorRowOffset:    tab.EditorRowOffset,
-		EditorColumnOffset: tab.EditorColumnOffset, EditorRolled: tab.EditorRolled,
+		Frozen: tab.Frozen, ColumnOrder: tab.ColumnOrder, HiddenColumns: tab.HiddenColumns,
+		Unmasked: tab.Unmasked, Screen: tab.Screen, Opened: tab.Opened,
 		Find:    tab.Find,
 		Pending: tab.Pending, PendingResultID: tab.PendingResultID,
 		undone: tab.undone, redone: tab.redone,
@@ -488,27 +456,15 @@ func ApplyCellView(tab *Tab, held CellViewState) {
 	}
 	tab.View, tab.ViewData, tab.RawPlan = held.View, held.ViewData, held.RawPlan
 	tab.Sort, tab.Filter = held.Sort, held.Filter
-	tab.GridRow, tab.GridColumn = held.GridRow, held.GridColumn
-	tab.GridRowOffset, tab.GridColumnOffset = held.GridRowOffset, held.GridColumnOffset
-	tab.GridRolled, tab.GridColumnKey = held.GridRolled, held.GridColumnKey
-	tab.GridColumnRolled = held.GridColumnRolled
-	tab.Frozen, tab.ColumnWidths = held.Frozen, held.ColumnWidths
+	tab.Frozen = held.Frozen
 	tab.ColumnOrder, tab.HiddenColumns = held.ColumnOrder, held.HiddenColumns
 	tab.Unmasked, tab.Screen = held.Unmasked, held.Screen
-	tab.DetailOffset, tab.Opened = held.DetailOffset, held.Opened
-	tab.DetailColumnOffset = held.DetailColumnOffset
-	tab.TreeRow, tab.TreeRowOffset = held.TreeRow, held.TreeRowOffset
-	tab.TreeRolled = held.TreeRolled
-	tab.EditorRowOffset, tab.EditorColumnOffset = held.EditorRowOffset, held.EditorColumnOffset
-	tab.EditorRolled = held.EditorRolled
+	tab.Opened = held.Opened
 	tab.Find = held.Find
 	tab.Pending, tab.PendingResultID = held.Pending, held.PendingResultID
 	tab.undone, tab.redone = held.undone, held.redone
 	if tab.Frozen == nil {
 		tab.Frozen = map[int]bool{}
-	}
-	if tab.ColumnWidths == nil {
-		tab.ColumnWidths = map[int]int{}
 	}
 	if tab.Opened == nil {
 		tab.Opened = map[string]bool{}

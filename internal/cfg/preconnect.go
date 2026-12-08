@@ -28,8 +28,9 @@ const stopGrace = 2 * time.Second
 type PreConnectHandle struct {
 	command *exec.Cmd
 	// exited closes after Wait. The process ID remains reserved until Wait returns.
-	exited chan struct{}
-	tunnel *tunnel.Handle
+	exited  chan struct{}
+	exitErr error
+	tunnel  *tunnel.Handle
 }
 
 // Stop closes the SSH tunnel and stops the command with its process group, including child
@@ -75,17 +76,22 @@ func isPortOpen(host string, port int) bool {
 }
 
 // waitForPort waits for a TCP listener, command exit, or timeout.
-func waitForPort(host string, port int, timeout time.Duration, exited <-chan struct{}) bool {
+// If the command exits with a non-zero status, waitForPort fails even if another process
+// is listening on the port.
+func waitForPort(host string, port int, timeout time.Duration, handle *PreConnectHandle) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if isPortOpen(host, port) {
-			return true
-		}
 		select {
-		case <-exited:
-			// A command can exit after starting a background listener.
+		case <-handle.exited:
+			if handle.exitErr != nil {
+				return false
+			}
+			// A command that exited cleanly can have started a background listener.
 			return isPortOpen(host, port)
 		default:
+		}
+		if isPortOpen(host, port) {
+			return true
 		}
 		if !time.Now().Before(deadline) {
 			return false
@@ -99,6 +105,11 @@ func StartPreConnectCommand(profile Profile) (*PreConnectHandle, error) {
 	if profile.Command == "" {
 		return &PreConnectHandle{}, nil
 	}
+	if profile.WaitForPort != 0 && isPortOpen(profile.Host, profile.WaitForPort) {
+		return nil, fmt.Errorf(
+			"port %d on %s is already in use before starting the pre-connect command for %s",
+			profile.WaitForPort, profile.Host, profile.Name)
+	}
 
 	// The command and its children share a separate process group.
 	command := buildShellCommand(context.Background(), profile.Command)
@@ -109,14 +120,14 @@ func StartPreConnectCommand(profile Profile) (*PreConnectHandle, error) {
 	}
 	handle := &PreConnectHandle{command: command, exited: make(chan struct{})}
 	go func() {
-		_ = command.Wait()
+		handle.exitErr = command.Wait()
 		close(handle.exited)
 	}()
 
 	if profile.WaitForPort == 0 {
 		return handle, nil
 	}
-	if waitForPort(profile.Host, profile.WaitForPort, profile.CommandTimeout, handle.exited) {
+	if waitForPort(profile.Host, profile.WaitForPort, profile.CommandTimeout, handle) {
 		return handle, nil
 	}
 

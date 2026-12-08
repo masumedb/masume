@@ -3,16 +3,16 @@ package app
 import (
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
-	"github.com/masumedb/masume/internal/db"
+	"github.com/masumedb/masume/internal/ai"
+	"github.com/masumedb/masume/internal/chatrun"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/hist"
 	"github.com/masumedb/masume/internal/present"
 	"github.com/masumedb/masume/internal/query"
-	"github.com/masumedb/masume/internal/writeplan"
 )
-
-// Connection chat state and stored conversations. The UI handles model requests and passes response events to this state.
 
 // ChatStatus is the response state.
 type ChatStatus string
@@ -35,82 +35,74 @@ type ChatMessage struct {
 	Context string
 }
 
-// ChatPart is one piece of a reply: a block of text, or one call the model made.
+// IsAsked is true for a turn the user wrote.
+func (message ChatMessage) IsAsked() bool { return message.Role == hist.ChatRoleUser }
+
+// IsReply is true for a turn the assistant wrote.
+func (message ChatMessage) IsReply() bool { return message.Role == hist.ChatRoleAssistant }
+
+// FilterConversations returns the stored conversations whose title matches the term. An empty
+// term keeps every conversation.
+func (chat *Chat) FilterConversations(term string) []hist.ChatConversation {
+	term = strings.TrimSpace(term)
+	if term == "" {
+		return chat.Conversations
+	}
+	kept := []hist.ChatConversation{}
+	for _, conversation := range chat.Conversations {
+		if present.MatchesText(conversation.Title, term) {
+			kept = append(kept, conversation)
+		}
+	}
+	return kept
+}
+
+// BuildAIMessages returns the turns of the conversation as the model reads them, each with
+// its editor snapshot.
+func BuildAIMessages(history []ChatMessage) []ai.Message {
+	messages := make([]ai.Message, 0, len(history))
+	for _, message := range history {
+		written := message.Content
+		if message.Context != "" {
+			written += "\n\n" + message.Context
+		}
+		messages = append(messages, ai.Message{Role: message.Role, Text: written})
+	}
+	return messages
+}
+
+// ChatPart is one piece of a reply: a block of text, one call the model made, or a statement
+// a call asked to run.
 type ChatPart struct {
 	// Step is the call this part is. A part with none is a block of text.
 	Step string
-	Text string
+	// StepID is the id of the call, which its end names.
+	StepID string
+	Text   string
 	// Done is true for a call that finished.
 	Done bool
+	// Ask is the statement a call asked to run, and nil for every other part.
+	Ask *chatrun.PendingRun
+	// AskID is the ask number.
+	AskID int
+	// Answer is ChatAnswerRun or ChatAnswerSkip once the user answered the ask.
+	Answer string
 }
 
-// IsStep is true for a part that is a call rather than text.
-func (part ChatPart) IsStep() bool { return part.Step != "" }
-
-// ChatUsage is the connection token usage for the current client session.
-type ChatUsage struct {
-	InputTokens  int
-	OutputTokens int
-	// CachedInputTokens is the cached portion of InputTokens.
-	CachedInputTokens int
-}
-
-// Add sums what a run spent into the total of the connection.
-func (usage ChatUsage) Add(spent ChatUsage) ChatUsage {
-	return ChatUsage{
-		InputTokens:       usage.InputTokens + spent.InputTokens,
-		OutputTokens:      usage.OutputTokens + spent.OutputTokens,
-		CachedInputTokens: usage.CachedInputTokens + spent.CachedInputTokens,
-	}
-}
-
-// PendingRun is a statement the chat wants to run, waiting for the user to allow it.
-type PendingRun struct {
-	// Summary is the statement risk and environment.
-	Summary string
-	SQL     string
-	// The measured write plan as text, or empty when unavailable.
-	Plan []string
-}
-
-// ChatEventKind is the response event category.
-type ChatEventKind string
-
-// The things a run reports.
+// The answers to a statement a call asked to run.
 const (
-	// ChatTextStarted opens a block of text that follows an earlier one.
-	ChatTextStarted  ChatEventKind = "text-started"
-	ChatTextArrived  ChatEventKind = "text"
-	ChatStepStarted  ChatEventKind = "step-started"
-	ChatStepFinished ChatEventKind = "step-finished"
-	// ChatRunAsked asks the user whether a statement may run.
-	ChatRunAsked ChatEventKind = "run-asked"
-	// ChatTableRead marks a relation the chat described as read in the tree as well.
-	ChatTableRead ChatEventKind = "table-read"
-	// ChatUndoKept hands over the undo of a write that ran.
-	ChatUndoKept ChatEventKind = "undo-kept"
-	// ChatHistoryFailed reports a failed history write.
-	ChatHistoryFailed ChatEventKind = "history-failed"
-	// ChatEnded is the final event with usage and error details.
-	ChatEnded ChatEventKind = "ended"
+	ChatAnswerRun  = "run"
+	ChatAnswerSkip = "skip"
 )
 
-// ChatEvent is one thing a run reported.
-type ChatEvent struct {
-	// Run is the response sequence for rejecting stale events.
-	Run  int
-	Kind ChatEventKind
-	Text string
-	Ask  PendingRun
-	// Allowed carries the answer of the user back to the statement that waits for it.
-	Allowed chan bool
-	Usage   ChatUsage
-	Problem string
-	// The relation the chat described, and what the server said about it.
-	Table  db.TableRef
-	Detail db.TableDetail
-	Undo   writeplan.Undo
-}
+// IsStep is true for a part that is a call.
+func (part ChatPart) IsStep() bool { return part.Step != "" }
+
+// IsAsk is true for a part that is a statement a call asked to run.
+func (part ChatPart) IsAsk() bool { return part.Ask != nil }
+
+// IsText is true for a part that is a block of text.
+func (part ChatPart) IsText() bool { return !part.IsStep() && !part.IsAsk() }
 
 // Chat is the chat of one connection.
 type Chat struct {
@@ -119,39 +111,35 @@ type Chat struct {
 	Problem  string
 	// Activity is the call that runs now. The calls that finished are in the reply.
 	Activity string
-	Usage    ChatUsage
-	// Pending is the statement awaiting confirmation, or nil.
-	Pending *PendingRun
+	Usage    chatrun.Usage
+	// Pending is the statement awaiting confirmation, or nil, and PendingID its ask number.
+	Pending   *chatrun.PendingRun
+	PendingID int
 	// allowed is where the answer to the waiting statement goes.
 	allowed chan bool
+	// asks counts the statements the chat was asked to run.
+	asks int
 
 	// Conversations is the profile history, newest first. OpenID is zero until the conversation has a stored turn.
 	Conversations []hist.ChatConversation
 	OpenID        int64
+	// Generation counts the conversations put on show: a new, an opened or an emptied one.
+	Generation int
 
 	// Run is the current response sequence.
 	Run int
 	// stop ends the run that writes now.
 	stop func()
 
-	// TurnAt is the selected turn. HasTurn is false before the first turn selection.
-	TurnAt  int
-	HasTurn bool
-	// Offset is the scroll position. Follow is true while the newest row remains visible.
-	Offset int
-	Follow bool
 	// StartedAt is the response start time.
 	StartedAt time.Time
-	// True while the reply of this run becomes a notebook, and what it is to cover.
-	BuildsNotebook  bool
-	NotebookSubject string
 	// Notice is the line under the field, in place of what the chat spent.
 	Notice string
 }
 
 // NewChat builds the chat of one connection.
 func NewChat() *Chat {
-	return &Chat{Status: ChatIdle, Follow: true}
+	return &Chat{Status: ChatIdle}
 }
 
 // IsStreaming is true while a reply is being written.
@@ -185,7 +173,7 @@ func (chat *Chat) AppendDelta(delta string) {
 	chat.writeReply(func(reply ChatMessage) (ChatMessage, bool) {
 		reply.Content += delta
 		at := len(reply.Parts) - 1
-		if at < 0 || reply.Parts[at].IsStep() {
+		if at < 0 || !reply.Parts[at].IsText() {
 			reply.Parts = append(reply.Parts, ChatPart{Text: delta})
 			return reply, true
 		}
@@ -202,7 +190,7 @@ func (chat *Chat) StartTextBlock() {
 		}
 		reply.Content += "\n\n"
 		at := len(reply.Parts) - 1
-		if at >= 0 && !reply.Parts[at].IsStep() {
+		if at >= 0 && reply.Parts[at].IsText() {
 			reply.Parts[at].Text += "\n\n"
 		}
 		return reply, true
@@ -239,24 +227,31 @@ func (chat *Chat) writeReply(rewrite func(reply ChatMessage) (ChatMessage, bool)
 }
 
 // StartStep puts the call that starts into the reply, where it happened.
-func (chat *Chat) StartStep(label string) {
+func (chat *Chat) StartStep(id, label string) {
 	chat.Activity = label
 	chat.writeReply(func(reply ChatMessage) (ChatMessage, bool) {
-		reply.Parts = append(reply.Parts, ChatPart{Step: label})
+		reply.Parts = append(reply.Parts, ChatPart{Step: label, StepID: id})
 		return reply, true
 	})
 }
 
-// FinishStep marks the call at the end of the reply as one that finished.
-func (chat *Chat) FinishStep() {
+// FinishStep marks the call with this id as one that finished. An empty id marks the call at
+// the end of the reply.
+func (chat *Chat) FinishStep(id string) {
 	chat.Activity = ""
 	chat.writeReply(func(reply ChatMessage) (ChatMessage, bool) {
-		at := len(reply.Parts) - 1
-		if at < 0 || !reply.Parts[at].IsStep() || reply.Parts[at].Done {
-			return reply, false
+		for at := len(reply.Parts) - 1; at >= 0; at-- {
+			part := reply.Parts[at]
+			if id == "" && at < len(reply.Parts)-1 {
+				return reply, false
+			}
+			if !part.IsStep() || part.Done || (id != "" && part.StepID != id) {
+				continue
+			}
+			reply.Parts[at].Done = true
+			return reply, true
 		}
-		reply.Parts[at].Done = true
-		return reply, true
+		return reply, false
 	})
 }
 
@@ -277,19 +272,49 @@ func (chat *Chat) DropUnfinishedStep() {
 	})
 }
 
-// Ask keeps the statement that waits for a yes.
-func (chat *Chat) Ask(pending PendingRun, allowed chan bool) {
+// Ask keeps the statement that waits for a yes, and puts it into the reply where it was
+// asked.
+func (chat *Chat) Ask(pending chatrun.PendingRun, allowed chan bool) {
 	held := pending
-	chat.Pending, chat.allowed = &held, allowed
+	chat.asks++
+	chat.Pending, chat.PendingID, chat.allowed = &held, chat.asks, allowed
+	chat.writeReply(func(reply ChatMessage) (ChatMessage, bool) {
+		reply.Parts = append(reply.Parts, ChatPart{Ask: &held, AskID: chat.asks})
+		return reply, true
+	})
 }
 
-// AnswerPending sends the confirmation response and clears the pending request.
+// AnswerAsk answers the statement with the ask number, and returns false where that
+// statement does not wait.
+func (chat *Chat) AnswerAsk(id int, confirmed bool) bool {
+	if chat.Pending == nil || id != chat.PendingID {
+		return false
+	}
+	chat.AnswerPending(confirmed)
+	return true
+}
+
+// AnswerPending sends the confirmation response, marks the answer on the ask of the reply,
+// and clears the pending request.
 func (chat *Chat) AnswerPending(confirmed bool) {
 	if chat.allowed == nil {
 		return
 	}
 	chat.allowed <- confirmed
-	chat.Pending, chat.allowed = nil, nil
+	answer := ChatAnswerSkip
+	if confirmed {
+		answer = ChatAnswerRun
+	}
+	chat.writeReply(func(reply ChatMessage) (ChatMessage, bool) {
+		for at := len(reply.Parts) - 1; at >= 0; at-- {
+			if reply.Parts[at].IsAsk() && reply.Parts[at].AskID == chat.PendingID {
+				reply.Parts[at].Answer = answer
+				return reply, true
+			}
+		}
+		return reply, false
+	})
+	chat.Pending, chat.PendingID, chat.allowed = nil, 0, nil
 }
 
 // Fail reports why the reply stopped.
@@ -316,17 +341,16 @@ func (chat *Chat) Stopped() {
 }
 
 // Begin starts a response and returns its sequence and event channel.
-func (chat *Chat) Begin(stop func()) (int, chan ChatEvent) {
+func (chat *Chat) Begin(stop func()) (int, chan chatrun.Event) {
 	chat.Run++
 	chat.stop = stop
 	chat.StartedAt = time.Now()
-	chat.Follow = true
 	chat.Notice = ""
 	chat.Problem = ""
 	chat.ClearActivity()
 	chat.Status = ChatStreaming
 	// Each response has a separate event channel.
-	return chat.Run, make(chan ChatEvent, ChatEventRoom)
+	return chat.Run, make(chan chatrun.Event, ChatEventRoom)
 }
 
 // ChatEventRoom is the response event buffer capacity.
@@ -338,7 +362,7 @@ func (chat *Chat) End(run int) {
 		return
 	}
 	chat.stop = nil
-	chat.FinishStep()
+	chat.FinishStep("")
 }
 
 // OpenConversation puts a conversation read from the file on screen.
@@ -350,7 +374,71 @@ func (chat *Chat) OpenConversation(id int64, turns []hist.ChatTurn) {
 		})
 	}
 	chat.OpenID = id
-	chat.TurnAt, chat.HasTurn, chat.Offset = 0, false, 0
+	chat.Generation++
+}
+
+// StartNew stops the reply that runs and starts an empty conversation. The conversation
+// before it stays in the store.
+func (chat *Chat) StartNew() {
+	chat.Stopped()
+	chat.Messages, chat.OpenID = nil, 0
+	chat.Generation++
+	chat.Notice, chat.Problem, chat.Status = "", "", ChatIdle
+}
+
+// KeepSavedID takes the ID the store gave a conversation saved from the generation and the
+// open ID. A conversation put on show since the save keeps its own ID.
+func (chat *Chat) KeepSavedID(generation int, openID, id int64) {
+	if chat.Generation == generation && chat.OpenID == openID {
+		chat.OpenID = id
+	}
+}
+
+// ListStoredConversations returns the conversations of a profile in the store, the most
+// recent first. A store that cannot be read returns none.
+func ListStoredConversations(store *hist.Store, profile string) []hist.ChatConversation {
+	if store == nil {
+		return nil
+	}
+	conversations, err := store.ListConversations(profile)
+	if err != nil {
+		return nil
+	}
+	return conversations
+}
+
+// FindStoredTurns returns the turns of a conversation in the store, and false where the store
+// cannot read them.
+func FindStoredTurns(store *hist.Store, id int64) ([]hist.ChatTurn, bool) {
+	if store == nil {
+		return nil, false
+	}
+	turns, err := store.ListChatTurns(id)
+	return turns, err == nil
+}
+
+// OpenStoredConversation stops the reply that runs and puts the turns of a stored
+// conversation in place of the conversation. Turns the store could not read leave the chat
+// failed.
+func (chat *Chat) OpenStoredConversation(id int64, turns []hist.ChatTurn, found bool) {
+	chat.Stopped()
+	chat.Problem, chat.Status, chat.Notice = "", ChatIdle, ""
+	if !found {
+		chat.Fail(format.ConversationNotLoaded)
+		return
+	}
+	chat.OpenConversation(id, turns)
+}
+
+// ForgetConversation takes a conversation the store removed out of the list, and empties the
+// chat where it was the conversation on show.
+func (chat *Chat) ForgetConversation(id int64) {
+	if chat.OpenID == id {
+		chat.Messages, chat.OpenID = nil, 0
+		chat.Generation++
+	}
+	chat.Conversations = slices.DeleteFunc(slices.Clone(chat.Conversations),
+		func(conversation hist.ChatConversation) bool { return conversation.ID == id })
 }
 
 // WriteTurns returns the turns of the conversation as the file keeps them.
@@ -376,9 +464,15 @@ func (chat *Chat) FindLastQuestion() (string, bool) {
 
 // FindLastReply returns what the model last wrote, and whether it wrote anything.
 func (chat *Chat) FindLastReply() (string, bool) {
-	for _, v := range slices.Backward(chat.Messages) {
-		if v.Role == hist.ChatRoleAssistant {
-			return v.Content, true
+	return FindLastReply(chat.Messages)
+}
+
+// FindLastReply returns the text of the last reply of the model in the messages, and whether
+// they hold one.
+func FindLastReply(messages []ChatMessage) (string, bool) {
+	for _, message := range slices.Backward(messages) {
+		if message.Role == hist.ChatRoleAssistant {
+			return message.Content, true
 		}
 	}
 	return "", false
@@ -403,10 +497,10 @@ func (chat *Chat) DescribeUsage() string {
 	if chat.Usage.InputTokens == 0 && chat.Usage.OutputTokens == 0 {
 		return ""
 	}
-	written := present.FormatCount(int64(chat.Usage.InputTokens)) + " in"
+	written := format.FormatCount(int64(chat.Usage.InputTokens)) + " in"
 	if chat.Usage.CachedInputTokens > 0 {
-		written += " (" + present.FormatCount(int64(chat.Usage.CachedInputTokens)) + " cached)"
+		written += " (" + format.FormatCount(int64(chat.Usage.CachedInputTokens)) + " cached)"
 	}
 	return written + " / " +
-		present.FormatCount(int64(chat.Usage.OutputTokens)) + " out this session"
+		format.FormatCount(int64(chat.Usage.OutputTokens)) + " out this session"
 }

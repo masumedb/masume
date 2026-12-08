@@ -15,8 +15,8 @@ type RunHooks struct {
 	StartTextBlock func()
 	AppendText     func(delta string)
 	// StartToolStep reports the call that starts, and FinishToolStep reports its end.
-	StartToolStep  func(label string)
-	FinishToolStep func()
+	StartToolStep  func(id, label string)
+	FinishToolStep func(id string)
 	// CallTool runs one call of the catalogue and returns its result as JSON text.
 	CallTool func(ctx context.Context, name string, input map[string]any) string
 	// AskPermission asks the user whether one action of an agent may run. Only an agent
@@ -82,11 +82,18 @@ func RunChat(
 
 // runOneCall runs one call and reports it as a step of the reply.
 func runOneCall(ctx context.Context, call ToolCall, hooks RunHooks) ToolAnswer {
-	hooks.StartToolStep(DescribeToolActivity(call.Name, call.Input))
+	hooks.StartToolStep(call.ID, DescribeToolActivity(call.Name, call.Input))
 	hooks.LogEvent("> tool " + call.Name + " " + core.CutForLog(call.Arguments))
 
-	output := hooks.CallTool(ctx, call.Name, call.Input)
-	hooks.FinishToolStep()
+	var output string
+	if call.ParseError != "" {
+		output = EncodeToolOutput(map[string]any{
+			"error": "invalid tool arguments JSON: " + call.ParseError,
+		})
+	} else {
+		output = hooks.CallTool(ctx, call.Name, call.Input)
+	}
+	hooks.FinishToolStep(call.ID)
 	hooks.LogEvent("< tool " + call.Name + " " + core.CutForLog(output))
 	return ToolAnswer{CallID: call.ID, Name: call.Name, Output: output}
 }

@@ -75,8 +75,21 @@ func TestBuildTreeIsBuiltAgainOnlyWhenARecentAgeChanges(t *testing.T) {
 	if !holdsSameRows(open, connection.BuildTree(now.Add(20*time.Second))) {
 		t.Error("the tree was built again while the age label stayed \"just now\"")
 	}
-	if holdsSameRows(open, connection.BuildTree(now.Add(2*time.Minute))) {
-		t.Error("the tree was not built again when the age label changed")
+	later := connection.BuildTree(now.Add(2 * time.Minute))
+	if holdsSameRows(open, later) {
+		t.Error("the tree was not updated when the age label changed")
+	}
+	foundRecent := false
+	for _, row := range later.Rows {
+		if row.ID == "recent:public" {
+			foundRecent = true
+			if row.Detail == "just now" {
+				t.Errorf("the recent row still reads %q after two minutes", row.Detail)
+			}
+		}
+	}
+	if !foundRecent {
+		t.Error("the recent:public row disappeared after age refresh")
 	}
 }
 

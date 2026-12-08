@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/masumedb/masume/internal/core"
-	"github.com/masumedb/masume/internal/present"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query/statement"
 )
 
@@ -25,11 +25,11 @@ func DescribeRows(plan Plan) string {
 	if !plan.HasRows {
 		return "not counted · " + plan.RowsReason
 	}
-	counted := present.FormatCount(plan.Rows)
+	counted := format.FormatCount(plan.Rows)
 	if !plan.HasTotal {
 		return counted + " in " + plan.Table.Name
 	}
-	written := counted + " of " + present.FormatCount(plan.Total) + " in " + plan.Table.Name
+	written := counted + " of " + format.FormatCount(plan.Total) + " in " + plan.Table.Name
 	if plan.NamesEveryRow() {
 		return written + " · every row"
 	}
@@ -54,7 +54,7 @@ func DescribeCascade(cascade Cascade) string {
 		written = cascade.Table + " · " + cascade.Reason
 	}
 	if cascade.HasRows {
-		return written + " · " + present.FormatCountOf(cascade.Rows, "row", "rows")
+		return written + " · " + format.FormatCountOf(cascade.Rows, "row", "rows")
 	}
 	return written
 }
@@ -65,7 +65,7 @@ func DescribeBlocker(blocker Cascade) string {
 	if !blocker.HasRows {
 		return written + " · referencing rows not counted"
 	}
-	return written + " · " + present.FormatCountOf(blocker.Rows, "row", "rows") +
+	return written + " · " + format.FormatCountOf(blocker.Rows, "row", "rows") +
 		" reference matching rows"
 }
 
@@ -79,7 +79,7 @@ func DescribeBlockingRows(blocker Cascade) string {
 	if blocker.Rows == 1 {
 		verb = " still references "
 	}
-	return present.FormatCountOf(blocker.Rows, "row", "rows") + " in " + blocker.Table + verb +
+	return format.FormatCountOf(blocker.Rows, "row", "rows") + " in " + blocker.Table + verb +
 		"these rows (" + blocker.Reason + ")."
 }
 
@@ -91,7 +91,7 @@ func DescribeUndo(undo UndoPlan) string {
 		}
 		return "none · " + undo.Reason
 	}
-	return present.FormatCountOf(undo.Rows, "row", "rows") + " to capture before the write"
+	return format.FormatCountOf(undo.Rows, "row", "rows") + " to capture before the write"
 }
 
 // DescribeCommit returns how the write is committed.
@@ -110,36 +110,68 @@ func DescribeCascadesReason(plan Plan) string {
 	return "unknown · " + plan.CascadesReason
 }
 
-// DescribeLines returns the whole plan as lines of text.
-func DescribeLines(plan Plan) []string {
-	lines := []string{writeLine(LabelRows, DescribeRows(plan))}
+// Line is one line of a plan: the label in the column of labels, the value, and the part of
+// the plan.
+type Line struct {
+	Label string
+	Value string
+	Part  LinePart
+}
+
+// LinePart is the part of a plan a line writes.
+type LinePart string
+
+// The parts of a plan.
+const (
+	PartRows          LinePart = "rows"
+	PartColumns       LinePart = "columns"
+	PartCascade       LinePart = "cascade"
+	PartCascadeReason LinePart = "cascadeReason"
+	PartBlocker       LinePart = "blocker"
+	PartUndo          LinePart = "undo"
+	PartCommit        LinePart = "commit"
+)
+
+// ListLines returns the whole plan as labelled lines. A line that goes on the line above it
+// has no label.
+func ListLines(plan Plan) []Line {
+	lines := []Line{{LabelRows, DescribeRows(plan), PartRows}}
 	if columns, named := DescribeColumns(plan); named {
-		lines = append(lines, writeLine(LabelColumns, columns))
+		lines = append(lines, Line{LabelColumns, columns, PartColumns})
 	}
 	for at, cascade := range plan.Cascades {
 		label := LabelCascades
 		if at > 0 {
 			label = ""
 		}
-		lines = append(lines, writeLine(label, DescribeCascade(cascade)))
+		lines = append(lines, Line{label, DescribeCascade(cascade), PartCascade})
 	}
 	if plan.CascadesReason != "" {
 		label := LabelCascades
 		if len(plan.Cascades) > 0 {
 			label = ""
 		}
-		lines = append(lines, writeLine(label, DescribeCascadesReason(plan)))
+		lines = append(lines, Line{label, DescribeCascadesReason(plan), PartCascadeReason})
 	}
 	for at, blocker := range plan.Blockers {
 		label := LabelBlocked
 		if at > 0 {
 			label = ""
 		}
-		lines = append(lines, writeLine(label, DescribeBlocker(blocker)))
+		lines = append(lines, Line{label, DescribeBlocker(blocker), PartBlocker})
 	}
 	return append(lines,
-		writeLine(LabelUndo, DescribeUndo(plan.Undo)),
-		writeLine(LabelCommit, DescribeCommit(plan)))
+		Line{LabelUndo, DescribeUndo(plan.Undo), PartUndo}, Line{LabelCommit, DescribeCommit(plan), PartCommit})
+}
+
+// DescribeLines returns the whole plan as lines of text.
+func DescribeLines(plan Plan) []string {
+	listed := ListLines(plan)
+	lines := make([]string, 0, len(listed))
+	for _, line := range listed {
+		lines = append(lines, writeLine(line.Label, line.Value))
+	}
+	return lines
 }
 
 // labelWidth is the column the values of the plan start in.

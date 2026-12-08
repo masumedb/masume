@@ -4,23 +4,52 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
-
-	tea "charm.land/bubbletea/v2"
 
 	"github.com/masumedb/masume/internal/acp"
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/core"
-	"github.com/masumedb/masume/internal/db/engines"
 	"github.com/masumedb/masume/internal/hist"
 	"github.com/masumedb/masume/internal/mcp"
-	"github.com/masumedb/masume/internal/ui"
 )
 
-// Dispatch of the process arguments. internal/ui draws the client the arguments select.
+// Dispatch of the process arguments. OpenClient of the App draws the client the arguments select.
+
+// App is one program of masume: the binary name, the line after the name in --help, the
+// --help lines about the interactive client, and the start of the interactive client.
+type App struct {
+	Name        string
+	Description string
+	ClientHelp  string
+	OpenClient  func(Client) error
+	IsTerminal  func(fd uintptr) bool
+}
+
+// Client is the interactive client the arguments select: the loaded config with the profiles
+// to list, the profile to open, the notebook to open, the history file, and the problems found
+// at startup.
+type Client struct {
+	Config       cfg.LoadedConfig
+	Start        *cfg.Profile
+	NotebookPath string
+	History      *hist.Store
+	Problems     []string
+}
+
+// program is the binary name in the texts the command line writes.
+var program = "masume"
+
+// programWord matches masume as a word of its own.
+var programWord = regexp.MustCompile(`(^|[\s` + "`" + `])masume([\s:]|$)`)
+
+// nameProgram puts the binary name in place of each word masume of a text.
+func nameProgram(text string) string {
+	return programWord.ReplaceAllString(text, "${1}"+program+"${2}")
+}
 
 // usage is the --help text.
-const usage = `masume - a database client for the terminal
+const usage = `masume - %s
 
 usage:
   masume                                   open the client
@@ -43,8 +72,7 @@ Run masume run --help for headless options, and masume nb --help for notebooks.
 Run masume dump --help and masume restore --help for the SQL file commands.
 Run masume diff --help for schema compare.
 
-A command-line connection remains temporary until saved.
-Press Ctrl+N, then e, then Ctrl+S to save the selected profile.
+%s
 With no target or profile, masume opens $DATABASE_URL.
 
 The config file is %s.
@@ -52,13 +80,14 @@ The history file is %s.
 The nearest .masume.toml in or above the working directory supplies project profiles and queries.`
 
 // Run reads the arguments of the process and returns the exit code.
-func Run(argv []string) int {
+func Run(argv []string, app App) int {
+	program = app.Name
 	// An ACP agent requires the version of the client that opens the session.
 	acp.ClientVersion = ResolveVersion()
 
 	// Parse subcommand arguments before client flags.
 	if len(argv) > 0 && argv[0] == "run" {
-		return runHeadless(argv[1:])
+		return runHeadless(argv[1:], app.IsTerminal(os.Stdout.Fd()))
 	}
 	if len(argv) > 0 && argv[0] == "nb" {
 		return runNotebookCommand(argv[1:])
@@ -73,11 +102,12 @@ func Run(argv []string) int {
 		return runDiffCommand(argv[1:])
 	}
 	if slices.Contains(argv, "--help") || slices.Contains(argv, "-h") {
-		fmt.Printf(usage+"\n", cfg.ResolveConfigPath(), core.ResolveStatePath("history.sqlite"))
+		fmt.Printf(nameProgram(usage)+"\n", app.Description, app.ClientHelp,
+			cfg.ResolveConfigPath(), core.ResolveStatePath("history.sqlite"))
 		return 0
 	}
 	if slices.Contains(argv, "--version") || slices.Contains(argv, "-v") {
-		fmt.Println("masume " + ResolveVersion())
+		fmt.Println(program + " " + ResolveVersion())
 		return 0
 	}
 	if slices.Contains(argv, "--mcp") {
@@ -85,20 +115,22 @@ func Run(argv []string) int {
 	}
 	held, err := parseArguments(argv)
 	if err == nil {
-		err = runApp(held)
+		err = openClient(held, app.OpenClient)
 	}
 	if err == nil {
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+	fmt.Fprintln(os.Stderr, program+": "+err.Error())
 	if _, isArgument := errors.AsType[argumentError](err); isArgument {
-		fmt.Fprintln(os.Stderr, "run masume --help for usage")
+		fmt.Fprintln(os.Stderr, "run "+program+" --help for usage")
 		return 2
 	}
 	return 1
 }
 
-func runApp(held invocation) error {
+// openClient reads the config, the start profile and the history file, then starts the
+// interactive client of the program.
+func openClient(held invocation, open func(Client) error) error {
 	configPath := cfg.ResolveConfigPath()
 
 	// Keep startup problems for display after the renderer enters the alternate screen.
@@ -144,14 +176,8 @@ func runApp(held invocation) error {
 		fmt.Fprintln(os.Stderr, problem)
 	}
 
-	model := ui.NewModel(loaded, engines.CreateAdapters(), historyStore, problems)
-	if start != nil {
-		model.OpenAtStart(*start)
-	}
-	if held.notebookPath != "" {
-		model.OpenNotebookAtStart(held.notebookPath)
-	}
-	_, runErr := tea.NewProgram(model).Run()
-	_, _ = fmt.Fprint(os.Stdout, ui.ResetPointerShape())
-	return runErr
+	return open(Client{
+		Config: loaded, Start: start, NotebookPath: held.notebookPath,
+		History: historyStore, Problems: problems,
+	})
 }

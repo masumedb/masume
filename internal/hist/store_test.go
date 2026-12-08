@@ -187,7 +187,7 @@ func TestSaveAndFindWorkspaceRoundTrip(t *testing.T) {
 	saved := SavedWorkspace{
 		ActiveIndex: 1,
 		Tabs: []SavedTab{
-			{Kind: "query", SQL: "select 1", State: SavedTabState{Caret: 4}},
+			{Kind: "query", SQL: "select 1", Identity: "/tmp/report.sql", State: SavedTabState{Caret: 4, FileText: "select 0"}},
 			{Kind: "table", Schema: "public", Name: "orders", TableKind: "table"},
 		},
 	}
@@ -208,7 +208,8 @@ func TestSaveAndFindWorkspaceRoundTrip(t *testing.T) {
 	if held.ActiveIndex != 1 {
 		t.Errorf("the active tab reads %d, wanted 1", held.ActiveIndex)
 	}
-	if held.Tabs[0].SQL != "select 1" || held.Tabs[0].State.Caret != 4 {
+	if held.Tabs[0].SQL != "select 1" || held.Tabs[0].State.Caret != 4 ||
+		held.Tabs[0].Identity != "/tmp/report.sql" || held.Tabs[0].State.FileText != "select 0" {
 		t.Errorf("the first tab reads %+v", held.Tabs[0])
 	}
 	if held.Tabs[1].Name != "orders" || held.Tabs[1].Kind != "table" {

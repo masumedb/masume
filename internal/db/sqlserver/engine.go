@@ -103,6 +103,10 @@ var Dialect = &query.Dialect{
 			dialect.QuoteTextLiteral(target.Schema+"."+target.Name),
 			dialect.QuoteTextLiteral(renamed))
 	},
+	CopyTable: func(_ *query.Dialect, source, copied string) string {
+		return "-- keys, indexes and constraints are not copied\n" +
+			"select * into " + copied + " from " + source + ";"
+	},
 	DropSchema: func(dialect *query.Dialect, schema string) string {
 		return "drop schema " + dialect.QuoteIdentifier(schema) + ";"
 	},

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/masumedb/masume/internal/db"
-	"github.com/masumedb/masume/internal/present"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query"
 	"github.com/masumedb/masume/internal/query/build"
 	"github.com/masumedb/masume/internal/query/statement"
@@ -65,7 +65,7 @@ func (measure measurer) planUndo(ctx context.Context, plan Plan, undoRows int) U
 	}
 	if undoRows > 0 && plan.Rows > int64(undoRows) {
 		return refuse(fmt.Sprintf("%s rows is over the undo limit of %s (undo_rows)",
-			present.FormatCount(plan.Rows), present.FormatCount(int64(undoRows))))
+			format.FormatCount(plan.Rows), format.FormatCount(int64(undoRows))))
 	}
 
 	detail, err := measure.session.DescribeTable(ctx, measure.table)
@@ -85,13 +85,13 @@ func (measure measurer) planUndo(ctx context.Context, plan Plan, undoRows int) U
 		Kept: true, Rows: plan.Rows, Table: measure.table, Kind: measure.target.Kind,
 		Read: measure.buildUndoRead(columns), Limit: undoRows,
 		Keys: keys, Columns: columns, Overrides: db.HoldsIdentityAlways(detail.Columns),
-		dialect: measure.dialect(),
+		dialect: measure.readDialect(),
 	}
 }
 
 // buildUndoRead builds the capture query with the dialect row lock clause.
 func (measure measurer) buildUndoRead(columns []string) string {
-	dialect := measure.dialect()
+	dialect := measure.readDialect()
 	quoted := make([]string, 0, len(columns))
 	for _, name := range columns {
 		quoted = append(quoted, dialect.QuoteIdentifier(name))
@@ -172,7 +172,7 @@ func ReadUndo(ctx context.Context, runner db.QueryRunner, plan UndoPlan) (Undo, 
 	if answered.Truncated {
 		return Undo{}, db.NewDatabaseError(
 			"the write matches more rows than the undo limit of %s (undo_rows)",
-			present.FormatCount(int64(resolveUndoLimit(plan.Limit))))
+			format.FormatCount(int64(resolveUndoLimit(plan.Limit))))
 	}
 	return buildUndoStatements(plan, answered.Rows, answered.Columns)
 }

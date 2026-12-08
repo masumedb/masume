@@ -12,7 +12,7 @@ var shapingOpeners = map[string]bool{
 // ChangesCatalog detects statement forms that require catalog refresh.
 func ChangesCatalog(sql string, flavour syntax.SyntaxFlavour) bool {
 	tokens := syntax.ReadCodeTokens(sql, flavour)
-	if syntax.ReadOpeningWord(tokens) == "" {
+	if len(tokens) == 0 {
 		return false
 	}
 	return shapingOpeners[syntax.ReadOpeningWord(tokens)] || syntax.SelectsIntoTarget(tokens)

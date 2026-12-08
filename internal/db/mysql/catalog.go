@@ -25,6 +25,16 @@ func (session *mysqlSession) ListSchemas(ctx context.Context) ([]string, error) 
 	return schemas, nil
 }
 
+// ListDatabases returns the databases of the server, without the ones it holds for itself.
+func (session *mysqlSession) ListDatabases(ctx context.Context) ([]string, error) {
+	statement, params := buildMysqlSchemasSQL("")
+	rows, _, err := session.ReadNamedRows(ctx, statement, params...)
+	if err != nil {
+		return nil, err
+	}
+	return db.ReadNameColumn(rows), nil
+}
+
 func (session *mysqlSession) ListTables(ctx context.Context) ([]db.TableRef, error) {
 	statement, params := buildMysqlTablesSQL(session.profile.Database)
 	rows, _, err := session.ReadNamedRows(ctx, statement, params...)
@@ -170,6 +180,42 @@ func (session *mysqlSession) ListRelationships(ctx context.Context) ([]db.Relati
 	if err != nil {
 		return nil, err
 	}
+	return readMysqlRelationships(rows), nil
+}
+
+func (session *mysqlSession) ListTableTriggers(
+	ctx context.Context, table db.TableRef,
+) ([]db.SchemaObject, error) {
+	rows, _, err := session.ReadNamedRows(
+		ctx, listMysqlTableTriggersSQL, table.Schema, table.Name)
+	if err != nil {
+		return nil, db.WrapDatabaseOperation("reading the triggers", err)
+	}
+	triggers := make([]db.SchemaObject, 0, len(rows))
+	for _, row := range rows {
+		schema := db.ReadAnyText(row["schema"])
+		name := db.ReadAnyText(row["name"])
+		triggers = append(triggers, db.SchemaObject{
+			Schema: schema, Name: name, Kind: db.ObjectTrigger,
+			Detail: db.ReadAnyText(row["detail"]), Events: db.ReadAnyText(row["events"]),
+			Identity: schema + "." + name,
+		})
+	}
+	return triggers, nil
+}
+
+func (session *mysqlSession) ListTableReferrers(
+	ctx context.Context, table db.TableRef,
+) ([]db.Relationship, error) {
+	rows, _, err := session.ReadNamedRows(
+		ctx, listMysqlTableReferrersSQL, table.Schema, table.Name)
+	if err != nil {
+		return nil, err
+	}
+	return readMysqlRelationships(rows), nil
+}
+
+func readMysqlRelationships(rows []map[string]any) []db.Relationship {
 	relationships := make([]db.Relationship, 0, len(rows))
 	for _, row := range rows {
 		relationships = append(relationships, db.Relationship{
@@ -177,7 +223,7 @@ func (session *mysqlSession) ListRelationships(ctx context.Context) ([]db.Relati
 			Schema:     db.ReadAnyText(row["schema"]), Table: db.ReadAnyText(row["table"]),
 		})
 	}
-	return relationships, nil
+	return relationships
 }
 
 func (session *mysqlSession) ListIndexes(

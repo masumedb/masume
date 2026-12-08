@@ -33,6 +33,14 @@ type WriteTarget struct {
 // whereEnders name the clauses that end a WHERE.
 var whereEnders = []string{"returning", "order by", "limit", "offset", "fetch"}
 
+// rowLimitingClauses restrict which subset of matching rows an UPDATE/DELETE touches,
+// so a plain WHERE count or undo capture would measure and undo the wrong rows.
+var rowLimitingClauses = []string{"order by", "limit", "offset", "fetch"}
+
+func hasRowLimitingClause(tokens []syntax.CodeToken) bool {
+	return len(syntax.FindKeywordsIn(tokens, rowLimitingClauses)) > 0
+}
+
 // joiningKeywords is the set of clauses excluded from single-table write measurement.
 var joiningKeywords = []string{"from", "using", "join", "select", "with"}
 
@@ -173,13 +181,13 @@ func ReadWriteTarget(sql string, flavour syntax.SyntaxFlavour) (WriteTarget, boo
 	tokens := syntax.ReadCodeTokens(written, flavour)
 	switch syntax.ReadOpeningWord(tokens) {
 	case "update":
-		if countsJoins(tokens) > 0 {
+		if countsJoins(tokens) > 0 || hasRowLimitingClause(tokens) {
 			return WriteTarget{}, false
 		}
 		return readUpdateTarget(written, tokens)
 	case "delete":
 		// The FROM of the delete itself is the one join word it may carry.
-		if countsJoins(tokens) > 1 {
+		if countsJoins(tokens) > 1 || hasRowLimitingClause(tokens) {
 			return WriteTarget{}, false
 		}
 		return readDeleteTarget(written, tokens)

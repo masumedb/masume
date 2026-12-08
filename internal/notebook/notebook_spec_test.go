@@ -303,3 +303,33 @@ func TestProseHoldingAFenceStaysOneCell(t *testing.T) {
 		t.Errorf("the prose reads back as %q", read.Cells[1].Source)
 	}
 }
+
+// A chart reads each shape it can draw off the fence, and draws bars for a shape it cannot.
+func TestReadChartReadsEveryShape(t *testing.T) {
+	for _, held := range []struct {
+		kind string
+		want notebook.ChartShape
+	}{
+		{"bar", notebook.ChartBar},
+		{"line", notebook.ChartLine},
+		{"pie", notebook.ChartPie},
+		{"donut", notebook.ChartBar},
+	} {
+		cell := notebook.Cell{Attrs: []notebook.Attribute{{Name: "kind", Value: held.kind}}}
+		if spec := notebook.ReadChart(cell); spec.Shape != held.want {
+			t.Errorf("kind %q reads as %q, want %q", held.kind, spec.Shape, held.want)
+		}
+	}
+}
+
+// A pie chart is written back with its shape, so a saved notebook opens with the same chart.
+func TestWritingAPieChartKeepsItsShape(t *testing.T) {
+	book := notebook.Parse("```sql id=sales\nselect 1;\n```\n\n```chart source=sales value=total kind=pie\n```\n")
+	read := notebook.Parse(notebook.Write(book))
+	if len(read.Cells) != 2 {
+		t.Fatalf("the notebook reads back as %d cells", len(read.Cells))
+	}
+	if spec := notebook.ReadChart(read.Cells[1]); spec.Shape != notebook.ChartPie || spec.Value != "total" {
+		t.Errorf("the chart reads back as %+v", spec)
+	}
+}

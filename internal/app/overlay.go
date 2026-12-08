@@ -7,12 +7,11 @@ import (
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
 	"github.com/masumedb/masume/internal/dump"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/hist"
 	"github.com/masumedb/masume/internal/load"
-	"github.com/masumedb/masume/internal/notebook"
 	"github.com/masumedb/masume/internal/present"
 	"github.com/masumedb/masume/internal/query/result"
-	"github.com/masumedb/masume/internal/writeplan"
 )
 
 // OverlayKind is the workspace overlay category.
@@ -39,15 +38,16 @@ const (
 	// OverlayNotebooks lists the notebooks of the project and of the user.
 	OverlayNotebooks OverlayKind = "notebooks"
 	// OverlayChart is the form of one chart cell.
-	OverlayChart     OverlayKind = "chart"
-	OverlayActivity  OverlayKind = "activity"
-	OverlayMessage   OverlayKind = "message"
-	OverlayAiChat    OverlayKind = "ai-chat"
-	OverlayAiChats   OverlayKind = "ai-chats"
-	OverlayConfirm   OverlayKind = "confirm"
-	OverlayWritePlan OverlayKind = "write-plan"
-	OverlayChoice    OverlayKind = "choice"
-	OverlayExport    OverlayKind = "export"
+	OverlayChart          OverlayKind = "chart"
+	OverlayActivity       OverlayKind = "activity"
+	OverlayConnectionInfo OverlayKind = "connection-info"
+	OverlayMessage        OverlayKind = "message"
+	OverlayAiChat         OverlayKind = "ai-chat"
+	OverlayAiChats        OverlayKind = "ai-chats"
+	OverlayConfirm        OverlayKind = "confirm"
+	OverlayWritePlan      OverlayKind = "write-plan"
+	OverlayChoice         OverlayKind = "choice"
+	OverlayExport         OverlayKind = "export"
 	// OverlayBuilderTables lists the tables a query builder tab can add.
 	OverlayBuilderTables OverlayKind = "builder-tables"
 	// OverlayBuilderField is the card of one picked column of a query builder tab.
@@ -67,16 +67,16 @@ const WholeRow = -1
 
 // MenuAction is one row of a menu: its name, what it does, and whether it destroys data.
 type MenuAction struct {
-	ID    string
-	Label string
+	ID    string `json:"id"`
+	Label string `json:"label"`
 	// The optional action target icon.
-	Icon cfg.IconKind
+	Icon cfg.IconKind `json:"icon"`
 	// The key this row is bound to, so the menu offers what a key also reaches.
-	Chord       string
-	Detail      string
-	Destructive bool
+	Chord       string `json:"chord"`
+	Detail      string `json:"detail"`
+	Destructive bool   `json:"destructive"`
 	// Divider is the line drawn above the destructive rows. The cursor does not stop on it.
-	Divider bool
+	Divider bool `json:"divider"`
 }
 
 // Choice is one answer to a question with more than two answers.
@@ -119,13 +119,24 @@ const (
 	PromptAiNotebook PromptKind = "ai-notebook"
 	// PromptNotebookReport is the file the report of a notebook is written to.
 	PromptNotebookReport PromptKind = "notebook-report"
+	// PromptNotebookExport is the file a notebook is written to as HTML, JSON or CSV. The
+	// ending of the path is the format.
+	PromptNotebookExport PromptKind = "notebook-export"
 	// PromptNotebookRename is the new name of a notebook file.
 	PromptNotebookRename PromptKind = "notebook-rename"
-	PromptReplace        PromptKind = "replace"
+	// PromptOpenSQLFile is the SQL file a query tab opens.
+	PromptOpenSQLFile PromptKind = "open-sql-file"
+	// PromptQuestion is the field of a form question of a service.
+	PromptQuestion PromptKind = "question"
+	PromptReplace  PromptKind = "replace"
 	// PromptBuilderFilter is one condition of the where clause of a query builder tab.
 	PromptBuilderFilter PromptKind = "builder-filter"
 	// PromptDataSearch is the text a search looks for in every table of a schema.
 	PromptDataSearch PromptKind = "data-search"
+	// PromptTableCopyName is the name of the copy of a table.
+	PromptTableCopyName PromptKind = "table-copy-name"
+	// PromptThemeImport is the VS Code colour theme file an import reads.
+	PromptThemeImport PromptKind = "theme-import"
 )
 
 // ListState is the shared selection, scroll, and filter state for overlay lists.
@@ -137,14 +148,6 @@ type ListState struct {
 	Rolled bool
 	// The term the field at the top of a list holds.
 	Term string
-}
-
-// DiagramStep is a diagram the card showed, with its title, its focus and its scroll.
-type DiagramStep struct {
-	Title   string
-	Diagram present.ErDiagram
-	Field   int
-	List    ListState
 }
 
 // RowWindow is the rows already read, which the row viewer steps through.
@@ -205,6 +208,20 @@ type Progress struct {
 // HoldsBar is true where the size of the run is known, so a bar can show the share done.
 func (progress Progress) HoldsBar() bool { return progress.Total > 0 }
 
+// Describe returns the parts done, the parts expected where they are known, and the part
+// running now.
+func (progress Progress) Describe() string {
+	written := format.FormatCount(progress.Done)
+	if progress.HoldsBar() {
+		written += " of " + format.FormatCount(progress.Total)
+	}
+	written += " " + progress.Label
+	if progress.Detail != "" {
+		written += " · " + progress.Detail
+	}
+	return written
+}
+
 // IsStarted is true once the run has reported anything.
 func (progress Progress) IsStarted() bool { return progress.Label != "" }
 
@@ -233,11 +250,8 @@ type ImportRequest struct {
 	Report          load.CheckReport
 	Statements      []string
 	Running         bool
-	Written         int
 	// How far the write of the rows has come.
 	Progress Progress
-	// ColumnOffset is the first column row the form draws while the rows do not fit.
-	ColumnOffset int
 	// True on a document server: each document of a JSON file is written whole, with no
 	// column mapping.
 	Documents bool
@@ -287,8 +301,8 @@ type OverlayAnswers struct {
 	ID func(string) AnswerCommand
 	// What the answer of a value filter runs.
 	Kept func(map[string]bool) AnswerCommand
-	// What the answer of a parameter form runs.
-	Values func(map[string]any) AnswerCommand
+	// What the answer of a prompt or of a parameter form runs.
+	Text func(string) AnswerCommand
 }
 
 // Overlay is the active workspace dialog state. Kind is the dialog category; unused fields remain empty.
@@ -308,16 +322,13 @@ type Overlay struct {
 	Entries []hist.HistoryEntry
 	Saved   []SavedRow
 	// The notebooks the card lists.
-	Notebooks []notebook.Entry
+	Notebooks []NotebookEntry
 	Actions   []MenuAction
 	Palette   []PaletteAction
 	Choices   []Choice
 	Sessions  []db.Activity
-	Changes   []db.Change
+	Changes   []ChangeView
 	Lines     []string
-	Diagram   present.ErDiagram
-	// The diagrams the card showed before it followed a table, the last one on top.
-	Trail []DiagramStep
 	// The table the diagram reads to follow it, or empty.
 	Following string
 
@@ -327,15 +338,12 @@ type Overlay struct {
 
 	Window RowWindow
 	Cell   CellTarget
-	// What the form of a chart cell holds.
-	Chart ChartRequest
 	// What the write of the card would do.
-	Plan   writeplan.Plan
+	Plan   WritePlanView
 	Export ExportRequest
-	Import ImportRequest
-	// What the form of a dump or of a restore holds.
-	Dump    DumpRequest
-	Answers OverlayAnswers
+	// The transfer form of the connection that the card draws.
+	Transfer *TransferForm
+	Answers  OverlayAnswers
 
 	// The content height fixed when the dialog opens.
 	ContentRows int
@@ -347,16 +355,23 @@ type Overlay struct {
 	Notice string
 	// The text a field of the overlay holds.
 	Draft *EditorBuffer
+	// JSONTree is the JSON value of a cell card drawn as a tree, and nil while the card draws
+	// the text. TreeEdit is the field of the tree row being written, and TreeEditsName is true
+	// while that field holds a member name.
+	JSONTree      *present.JSONTree
+	TreeEdit      *EditorBuffer
+	TreeEditsName bool
 
 	// The values of one column, and the ones kept on screen.
 	Values []present.ValueCount
 	Kept   map[string]bool
 
-	// The `:name` marks of the statement, and the values the user filled in.
-	Names []string
-
 	// The active form field index, or the focused box of a diagram.
 	Field int
+
+	ParamNames  []string
+	ParamValues []string
+	ParamRaw    bool
 
 	// The action menu key scope, with global fallback for unbound actions.
 	Scope cfg.KeyScope
@@ -365,6 +380,8 @@ type Overlay struct {
 	Prompt PromptKind
 	// The input hint below the prompt.
 	Hint string
+	// The table a prompt acts on.
+	Table db.TableRef
 	// The filter placeholder of a menu. Empty is the default placeholder.
 	Placeholder string
 }
@@ -440,12 +457,17 @@ const (
 	ObjectOpen           = "open"
 	ObjectOpenInNewTab   = "open-in-new-tab"
 	ObjectOpenInSplit    = "open-in-split"
+	ObjectOpenWithEditor = "open-with-editor"
 	ObjectGenerateSelect = "gen-select"
 	ObjectGenerateInsert = "gen-insert"
 	ObjectCopyDDL        = "copy-ddl"
+	ObjectShowDDL        = "show-ddl"
+	ObjectCopyName       = "copy-name"
+	ObjectCountRows      = "count-rows"
 	ObjectAddColumn      = "add-column"
 	ObjectCreateIndex    = "create-index"
 	ObjectRenameTable    = "rename-table"
+	ObjectCopyTable      = "copy-table"
 	ObjectCreateTable    = "create-table"
 	ObjectCreateView     = "create-view"
 	ObjectErDiagram      = "er-diagram"
@@ -471,6 +493,13 @@ var generateSelect = MenuAction{
 // The entry that copies the definition of a table, a view or another object.
 var copyDDL = MenuAction{ID: ObjectCopyDDL, Label: "Copy DDL", Icon: cfg.IconQuery}
 
+// The entries offered on a table and on a view after Copy DDL.
+var (
+	showDDL   = MenuAction{ID: ObjectShowDDL, Label: "Show DDL", Detail: "in a tab", Icon: cfg.IconQuery}
+	copyName  = MenuAction{ID: ObjectCopyName, Label: "Copy name", Icon: cfg.IconQuery}
+	countRows = MenuAction{ID: ObjectCountRows, Label: "Count rows", Detail: "on the server", Icon: cfg.IconTable}
+)
+
 // Table actions include target icons and destructive action markers.
 var tableActions = []MenuAction{
 	{
@@ -483,6 +512,9 @@ var tableActions = []MenuAction{
 		Icon: cfg.IconQuery,
 	},
 	copyDDL,
+	showDDL,
+	copyName,
+	countRows,
 	{
 		ID: ObjectImportFile, Label: "Import a file…", Detail: "a CSV or a JSON file",
 		Icon: cfg.IconTable,
@@ -494,6 +526,7 @@ var tableActions = []MenuAction{
 	{ID: ObjectAddColumn, Label: "Add column…", Icon: cfg.IconColumn},
 	{ID: ObjectCreateIndex, Label: "Create index…", Icon: cfg.IconIndex},
 	{ID: ObjectRenameTable, Label: "Rename table…", Icon: cfg.IconTable},
+	{ID: ObjectCopyTable, Label: "Duplicate table…", Detail: "into the editor", Icon: cfg.IconTable},
 	{
 		ID: ObjectTruncate, Label: "Truncate table", Detail: "into the editor",
 		Icon: cfg.IconNote, Destructive: true,
@@ -507,6 +540,9 @@ var tableActions = []MenuAction{
 var viewActions = []MenuAction{
 	generateSelect,
 	copyDDL,
+	showDDL,
+	copyName,
+	countRows,
 	{
 		ID: ObjectDropRelation, Label: "Drop view", Detail: "into the editor",
 		Icon: cfg.IconNote, Destructive: true,
@@ -579,6 +615,7 @@ var objectActionNeeds = map[string]func(core.Capabilities) bool{
 	ObjectImportNewTable: func(capabilities core.Capabilities) bool {
 		return !capabilities.NeedsTableKey
 	},
+	ObjectCopyTable: func(capabilities core.Capabilities) bool { return capabilities.CopiesTable },
 }
 
 // BuildObjectActions returns the actions of a tree node.
@@ -641,4 +678,10 @@ func BuildObjectTitle(node present.TreeNode) string {
 		return string(node.Object.Kind) + " " + node.Object.Name
 	}
 	return ""
+}
+
+// FilterHistory returns the statements of the history card that the term keeps.
+func (overlay Overlay) FilterHistory(term string) []hist.HistoryEntry {
+	return present.KeepMatchingRows(overlay.Entries, term,
+		func(entry hist.HistoryEntry) string { return entry.SQL })
 }

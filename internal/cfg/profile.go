@@ -197,6 +197,10 @@ type Profile struct {
 	// Folder path in the picker, with `/` between levels. Empty for a top-level profile.
 	Group       string
 	Description string
+	// A theme colour name or a #rrggbb value. Empty uses the default.
+	Color string
+	// One character or an icon kind name. Empty uses the engine mark.
+	Icon string
 	// Instructions for the chat on this connection, for example a naming rule.
 	AiInstructions string
 	// The operations an agent can run here over MCP. Unset keeps the `[mcp]` level.
@@ -557,6 +561,14 @@ func buildProfile(name string, source Table) (Profile, error) {
 	group, _ := FindString(source, "group")
 	description, _ := FindString(source, "description")
 	aiInstructions, _ := FindString(source, "ai_instructions")
+	color, _ := FindString(source, "color")
+	if problem := FindProfileColorProblem(color); problem != "" {
+		return Profile{}, failProfile("%s", problem)
+	}
+	icon, _ := FindString(source, "icon")
+	if problem := FindProfileIconProblem(icon); problem != "" {
+		return Profile{}, failProfile("%s", problem)
+	}
 
 	built := Profile{
 		Name: name, Engine: engine, Host: host, Port: port, OtherHosts: otherHosts,
@@ -574,7 +586,7 @@ func buildProfile(name string, source Table) (Profile, error) {
 		SSHKnownHosts: sshKnownHosts,
 		Command:       command, WaitForPort: waitForPort, CommandTimeout: commandTimeout,
 		PageSize: pageSize, Keepalive: keepalive, Group: NormalizeGroup(group),
-		Description:      description,
+		Description: description, Color: color, Icon: icon,
 		StatementTimeout: time.Duration(timeoutMilliseconds) * time.Millisecond,
 		AiInstructions:   aiInstructions, McpAccess: mcpAccess, InConfigFile: true,
 	}

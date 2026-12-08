@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/masumedb/masume/internal/present"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query"
 )
 
@@ -357,10 +357,31 @@ func DescribePlanCost(plan query.QueryPlan) string {
 	}
 	parts := []string{}
 	if plan.HasPlanningMs {
-		parts = append(parts, "planning "+present.GroupDigits(fmt.Sprintf("%.1f", plan.PlanningMs))+" ms")
+		parts = append(parts, "planning "+format.GroupDigits(fmt.Sprintf("%.1f", plan.PlanningMs))+" ms")
 	}
 	if plan.HasExecutionMs {
-		parts = append(parts, "execution "+present.GroupDigits(fmt.Sprintf("%.1f", plan.ExecutionMs))+" ms")
+		parts = append(parts, "execution "+format.GroupDigits(fmt.Sprintf("%.1f", plan.ExecutionMs))+" ms")
 	}
 	return strings.Join(parts, " · ")
+}
+
+// DescribePlanRows writes the rows a node answered against the rows it expected. The
+// estimate is a dash where the server gave none.
+func DescribePlanRows(node query.PlanNode) string {
+	estimated := "—"
+	if node.HasEstimatedRows {
+		estimated = format.FormatCount(int64(node.EstimatedRows + 0.5))
+	}
+	if !node.HasActualRows {
+		return "est " + estimated
+	}
+	return format.FormatCount(int64(node.ActualRows)) + " of est " + estimated
+}
+
+// DescribePlanTime writes a time of a node, and nothing where the server measured none.
+func DescribePlanTime(milliseconds float64, measured bool) string {
+	if !measured {
+		return ""
+	}
+	return format.GroupDigits(strconv.FormatFloat(milliseconds, 'f', 1, 64)) + " ms"
 }

@@ -2,12 +2,14 @@
 package app
 
 import (
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query"
-	"github.com/masumedb/masume/internal/resultdiff"
-	"github.com/masumedb/masume/internal/schemadiff"
 )
 
 // ResultView is one display mode of a result.
@@ -120,10 +122,53 @@ type PaneContent struct {
 	Indexes       []db.IndexDetail
 	Constraints   []db.ConstraintDetail
 	Lines         []string
-	Differences   []schemadiff.Difference
-	RowDiff       resultdiff.Diff
+	DiffLines     []DiffLine
+	RowDiff       RowDiffView
 	Statistics    []Statistic
 	Plan          query.QueryPlan
 	// The start time of the read, so the wait indicator can show the elapsed time.
 	StartedAt time.Time
+}
+
+// BuildStatistics returns what a statement with no result set did. The row count comes first,
+// for an UPDATE or a DELETE.
+func (tab *Tab) BuildStatistics() []Statistic {
+	active := tab.Results.Active()
+	if active == nil {
+		return nil
+	}
+	succeeded := active.State.Kind == QuerySucceeded
+	result := active.State.Result
+
+	lines := []Statistic{}
+	if succeeded && result.HasAffected {
+		lines = append(lines, Statistic{
+			Label: "affected rows", Value: strconv.FormatInt(result.Affected, 10),
+			Leading: true,
+		})
+	}
+	command := "unknown"
+	if succeeded && result.Command != "" {
+		command = result.Command
+	}
+	lines = append(lines, Statistic{Label: "command", Value: command})
+	if succeeded {
+		lines = append(lines, Statistic{
+			Label: "execution time", Value: format.FormatDuration(result.Elapsed),
+		})
+	}
+	if !active.StartedAt.IsZero() {
+		lines = append(lines, Statistic{
+			Label: "start time", Value: core.FormatClockTime(active.StartedAt),
+		})
+	}
+	if !active.FinishedAt.IsZero() {
+		lines = append(lines, Statistic{
+			Label: "finish time", Value: core.FormatClockTime(active.FinishedAt),
+		})
+	}
+	lines = append(lines, Statistic{
+		Label: "query", Value: strings.TrimSpace(core.CollapseWhitespace(active.Source)),
+	})
+	return lines
 }

@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/present"
 	"github.com/masumedb/masume/internal/query"
 	"github.com/masumedb/masume/internal/query/result"
@@ -93,7 +94,7 @@ func buildPlainTable(columns []query.ResultColumn, rows [][]any) string {
 		for at := range columns {
 			cell := ""
 			if at < len(row) {
-				cell = present.SafeText(result.FormatColumnText(row[at], columns[at]))
+				cell = format.SafeText(result.FormatColumnText(row[at], columns[at]))
 			}
 			widths[at] = max(widths[at], present.MeasureText(cell))
 			cells = append(cells, cell)

@@ -2,7 +2,6 @@ package present
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
+	"github.com/masumedb/masume/internal/format"
 )
 
 // The ids of the three folders the tree draws around the server rows.
@@ -138,24 +138,6 @@ func withIcon(options rowOptions, icon cfg.IconKind) rowOptions {
 	return options
 }
 
-// FormatAge returns the time since a schema was opened, short enough for the detail
-// column.
-func FormatAge(elapsed time.Duration) string {
-	seconds := max(int64(math.Round(elapsed.Seconds())), 0)
-	if seconds < 60 {
-		return "just now"
-	}
-	minutes := int64(math.Round(float64(seconds) / 60))
-	if minutes < 60 {
-		return fmt.Sprintf("%dm ago", minutes)
-	}
-	hours := int64(math.Round(float64(minutes) / 60))
-	if hours < 24 {
-		return fmt.Sprintf("%dh ago", hours)
-	}
-	return fmt.Sprintf("%dd ago", int64(math.Round(float64(hours)/24)))
-}
-
 // treeFolder is one of the three folders the tree draws above and below the server rows.
 type treeFolder struct {
 	id    string
@@ -217,7 +199,7 @@ func buildFavouriteTableRow(
 	}
 	icon := cfg.IconNote
 	if known {
-		options.detail = FormatEstimatedRows(table.EstimatedRows)
+		options.detail = format.FormatEstimatedRows(table.EstimatedRows)
 		options.node = TreeNode{Kind: NodeTable, Table: table}
 		icon = TableIcons[table.Kind]
 	}
@@ -259,7 +241,7 @@ func buildRecentRows(recent []core.RecentSchema, open bool, now time.Time) []Tre
 	for _, entry := range recent {
 		detail := "schema"
 		if !now.IsZero() {
-			detail = FormatAge(now.Sub(entry.VisitedAt))
+			detail = format.FormatAge(now.Sub(entry.VisitedAt))
 		}
 		rows = append(rows, buildRow(withIcon(rowOptions{
 			id: "recent:" + entry.Schema, depth: 1, label: entry.Schema, detail: detail,
@@ -439,7 +421,7 @@ func buildTableRows(plan treePlan, tables []db.TableRef) []TreeRow {
 
 		rows = append(rows, buildRow(withIcon(rowOptions{
 			id: tableID, depth: 1, label: table.Name,
-			detail:     FormatEstimatedRows(table.EstimatedRows),
+			detail:     format.FormatEstimatedRows(table.EstimatedRows),
 			expandable: true, expanded: open, selectable: true,
 			marked: plan.marked[core.BuildFavouriteID(core.Favourite{
 				Kind: core.FavouriteTable, Schema: table.Schema, Name: table.Name,
@@ -747,81 +729,19 @@ func CollectDefaultExpanded(
 	return open
 }
 
-// The guide line on the left of a tree. Without it the indent is the only indication of the
-// depth, and the user has to count it.
-const (
-	// guideContinues marks a branch with more rows below this row at this depth.
-	guideContinues = "│ "
-	// guideLast marks the last row of a branch, which ends the line of its siblings.
-	guideLast = "╰ "
-	// guideClear marks a branch that ended above this row, so this depth draws nothing.
-	guideClear = "  "
-)
-
-// buildGuide returns the prefix of one row, one cell per depth above it.
-func buildGuide(depth int, open []bool) string {
-	var guide strings.Builder
-	for level := 1; level <= depth; level++ {
-		if level < len(open) && open[level] {
-			guide.WriteString(guideContinues)
-			continue
+// DescribeTreeBorder writes the filter and the counts on the bottom border, so they take no row.
+func DescribeTreeBorder(summary TreeSummary, filter string, scoped bool) string {
+	if filter != "" {
+		here := ""
+		if scoped {
+			here = " here"
 		}
-		if level < depth {
-			guide.WriteString(guideClear)
-			continue
-		}
-		guide.WriteString(guideLast)
+		return " / " + filter + here + " · " +
+			strconv.Itoa(summary.ShownSchemas) + " of " + strconv.Itoa(summary.TotalSchemas) + " "
 	}
-	return guide.String()
-}
-
-// markDepthOpen keeps this depth open and closes every deeper depth.
-func markDepthOpen(open []bool, depth int) []bool {
-	for len(open) <= depth {
-		open = append(open, false)
+	counted := format.FormatCountOf(int64(summary.TotalSchemas), "schema", "schemas")
+	if summary.HiddenSystemSchemas > 0 {
+		return " " + counted + " · " + strconv.Itoa(summary.HiddenSystemSchemas) + " system hidden "
 	}
-	open[depth] = true
-	for deeper := depth + 1; deeper < len(open); deeper++ {
-		open[deeper] = false
-	}
-	return open
-}
-
-// BuildGuidesForDepths returns the prefix of each row of a small tree given as the depth of
-// each row, in the order the rows are drawn. It is for a tree that is built whole and drawn
-// whole, such as the sessions waiting for a lock. A tree of thousands of rows uses
-// BuildTreeGuidesWithin, which builds only the prefixes of the rows on screen.
-func BuildGuidesForDepths(depths []int) []string {
-	guides := make([]string, len(depths))
-	open := []bool{}
-	for index := len(depths) - 1; index >= 0; index-- {
-		depth := max(depths[index], 0)
-		guides[index] = buildGuide(depth, open)
-		open = markDepthOpen(open, depth)
-	}
-	return guides
-}
-
-// BuildTreeGuidesWithin returns the prefix of each row between two positions, in that order.
-// The rows are read from the bottom to the top: a depth stays open while a row is at that
-// depth, and every deeper depth closes at the next row above it. So the walk starts at the
-// last row for every window, and only the prefixes inside the window are built. Before this,
-// a pane of forty rows over an open catalog of thousands built every prefix.
-func BuildTreeGuidesWithin(rows []TreeRow, from, to int) []string {
-	from = max(from, 0)
-	to = min(to, len(rows))
-	if from >= to {
-		return nil
-	}
-
-	guides := make([]string, to-from)
-	open := []bool{}
-	for index, row := range slices.Backward(rows) {
-		depth := row.Depth
-		if index >= from && index < to {
-			guides[index-from] = buildGuide(depth, open)
-		}
-		open = markDepthOpen(open, depth)
-	}
-	return guides
+	return ""
 }

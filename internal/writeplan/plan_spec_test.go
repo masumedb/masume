@@ -121,7 +121,7 @@ func buildOrdersSession() *planningSession {
 
 // buildPlan measures one write against that relation.
 func buildPlan(
-	t *testing.T, session *planningSession, sql string, mode cfg.WritePlan,
+	t *testing.T, session writeplan.Source, sql string, mode cfg.WritePlan,
 ) writeplan.Plan {
 	t.Helper()
 	plan, measured := writeplan.Build(context.Background(), session, writeplan.Request{
@@ -164,6 +164,60 @@ func TestBuildReportsCascadesItCouldNotRead(t *testing.T) {
 		return strings.HasPrefix(line, "cascades") && strings.Contains(line, "unknown · ")
 	}) {
 		t.Errorf("the plan lines %q do not show the unknown cascades", writeplan.DescribeLines(plan))
+	}
+}
+
+type scopedCascadeSession struct {
+	*planningSession
+	triggersRead  db.TableRef
+	referrersRead db.TableRef
+	triggers      []db.SchemaObject
+	referrers     []db.Relationship
+}
+
+func (session *scopedCascadeSession) ListTableTriggers(
+	_ context.Context, table db.TableRef,
+) ([]db.SchemaObject, error) {
+	session.triggersRead = table
+	return session.triggers, nil
+}
+
+func (session *scopedCascadeSession) ListTableReferrers(
+	_ context.Context, table db.TableRef,
+) ([]db.Relationship, error) {
+	session.referrersRead = table
+	return session.referrers, nil
+}
+
+func TestBuildUsesScopedTableCascadeReader(t *testing.T) {
+	base := buildOrdersSession()
+	base.catalogErr = db.NewDatabaseError("whole-database scan should not be called")
+	session := &scopedCascadeSession{
+		planningSession: base,
+		triggers: []db.SchemaObject{{
+			Schema: "public", Name: "t_orders_audit", Kind: db.ObjectTrigger,
+			Detail: "orders", Events: "delete",
+		}},
+		referrers: []db.Relationship{{
+			Schema: "public", Table: "order_items",
+			ForeignKey: db.ForeignKey{
+				Name: "fk_order_items_orders", Columns: []string{"order_id"},
+				TargetSchema: "public", TargetTable: "orders", TargetColumns: []string{"id"},
+				DeleteRule: query.DeleteRuleCascade,
+			},
+		}},
+	}
+	plan := buildPlan(t, session, "delete from orders where status = 'open'", cfg.PlanCount)
+
+	if session.triggersRead.Name != "orders" || session.referrersRead.Name != "orders" {
+		t.Fatalf("scoped reads targeted triggers=%q referrers=%q, wanted orders",
+			session.triggersRead.Name, session.referrersRead.Name)
+	}
+	if plan.CascadesReason != "" {
+		t.Fatalf("unexpected cascade error %q", plan.CascadesReason)
+	}
+	if len(plan.Cascades) != 2 {
+		t.Fatalf("got %d cascades, wanted 2 (trigger + FK cascade)", len(plan.Cascades))
 	}
 }
 

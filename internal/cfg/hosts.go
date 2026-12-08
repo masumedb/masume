@@ -10,8 +10,7 @@ import (
 
 // takesOtherHosts is true for an engine whose driver takes several hosts.
 func takesOtherHosts(engine core.Engine) bool {
-	family := core.ResolveEngineInfo(engine).Family
-	return family == core.FamilyPostgres || family == core.FamilyMongo
+	return core.ResolveEngineInfo(engine).SupportsMultiHost
 }
 
 // splitHostList reads hosts joined by commas, each with an optional port, such as

@@ -27,6 +27,11 @@ func CreateRowWriter(format ExportFormat, csv CSVOptions, out io.Writer) RowWrit
 	return &textRowWriter{out: out, writer: CreateExportWriter(format, csv)}
 }
 
+// CreateTextRowWriter returns the row writer of a format that an ExportWriter builds as text.
+func CreateTextRowWriter(writer ExportWriter, out io.Writer) RowWriter {
+	return &textRowWriter{out: out, writer: writer}
+}
+
 // textRowWriter writes a format that is built as text.
 type textRowWriter struct {
 	out    io.Writer

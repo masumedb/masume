@@ -92,6 +92,12 @@ func GenerateRenameTable(table query.QualifiedName, dialect *query.Dialect) stri
 	return dialect.BuildRenameTable(table, buildDerivedName(table.Name, "_renamed", dialect))
 }
 
+// GenerateCopyTable writes the statements that create a table of that name in the schema of
+// the source, with the columns and the rows of the source.
+func GenerateCopyTable(table query.QualifiedName, name string, dialect *query.Dialect) string {
+	return dialect.BuildCopyTable(table, query.QualifiedName{Schema: table.Schema, Name: name})
+}
+
 // GenerateTruncate builds a TRUNCATE TABLE statement.
 func GenerateTruncate(table query.QualifiedName, dialect *query.Dialect) string {
 	return "truncate table " + dialect.BuildQualifiedName(table) + ";"

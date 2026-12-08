@@ -38,11 +38,14 @@ var KeyScopes = []KeyScope{
 // PresetID is the name of one key preset.
 type PresetID string
 
-// PresetDefault is the only preset included in the app.
-const PresetDefault PresetID = "default"
+// PresetDefault is the original preset included in the app.
+const (
+	PresetDefault PresetID = "default"
+	PresetModern  PresetID = "modern"
+)
 
 // PresetIDs lists the available presets.
-var PresetIDs = []PresetID{PresetDefault}
+var PresetIDs = []PresetID{PresetDefault, PresetModern}
 
 // FindPresetID parses the text as a preset name.
 func FindPresetID(written string) (PresetID, bool) {

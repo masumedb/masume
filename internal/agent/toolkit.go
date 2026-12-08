@@ -68,6 +68,8 @@ const (
 type StatementRunner struct {
 	// RowLimit is the maximum rows per run.
 	RowLimit int
+	// Timeout limits how long a statement or analyzed plan may run. Zero means no limit.
+	Timeout time.Duration
 	// AskToRun returns whether the statement can run, and the reason if it cannot.
 	AskToRun func(
 		ctx context.Context, purpose RunPurpose,

@@ -15,36 +15,56 @@ type StatementRange struct {
 }
 
 // closingWords follow `end` where they close a construct that opened no block of its own,
-// such as `end if` and `end loop` inside a routine. `end case` closes the `case` that opened
-// one, so the word after it opens nothing either.
+// such as `end if` and `end loop` inside a routine. `end case`, `end try`, and `end catch`
+// close what opened one, so the word after it opens nothing either.
 var closingWords = map[string]bool{
 	"if": true, "loop": true, "while": true, "repeat": true, "case": true,
+	"try": true, "catch": true,
 }
 
 // blockState counts the blocks one statement holds while the words of a buffer are read
 // once. A trigger body and a stored routine hold their statements in a `begin` block, and
 // the semicolons inside it end no statement.
+
+// blockCapableOpeners are statement opening words that may contain a BEGIN ... END block.
+var blockCapableOpeners = map[string]bool{
+	"create": true, "alter": true, "do": true, "declare": true, "begin": true,
+	"if": true, "while": true, "for": true,
+}
+
 type blockState struct {
 	depth int
 	// words is how many words the statement holds so far.
 	words        int
+	openingWord  string
 	holdsBegin   bool
 	previousWord string
 	lastWord     string
 }
 
-// readWord takes one word of the statement.
-func (state *blockState) readWord(text string) {
+// readWord takes one word of the statement along with the following word (if any).
+func (state *blockState) readWord(text, nextWord string) {
+	if state.words == 0 {
+		state.openingWord = text
+	}
 	switch {
 	case state.previousWord == "end" && closingWords[text]:
-		// `end if` and `end loop` close what opened no block. `end case` closed the
-		// `case` already, so this word opens none either.
-		if text != "case" {
+		// `end if` and `end loop` close what opened no block. `end case`, `end try`, and
+		// `end catch` closed their opener already, so they do not re-increment depth.
+		if text != "case" && text != "try" && text != "catch" {
 			state.depth++
 		}
 	case text == "begin":
-		// The first word of a statement is the `begin` of a transaction.
-		if state.words > 0 {
+		// A leading `begin` is a transaction unless it opens `begin try` / `begin catch`.
+		// Inside a statement, only block-capable statements (routines, triggers, DO blocks)
+		// treat `begin` as a block opener, so `SELECT begin FROM events` does not swallow
+		// subsequent statements.
+		if state.words == 0 {
+			if nextWord == "try" || nextWord == "catch" {
+				state.depth++
+				state.holdsBegin = true
+			}
+		} else if blockCapableOpeners[state.openingWord] {
 			state.depth++
 			state.holdsBegin = true
 		}
@@ -116,8 +136,19 @@ func walkStatementEnds(
 	hits := syntax.FindKeywordsIn(tokens, []string{";"})
 	state := blockState{}
 	at := 0
+	parenDepth := 0
 
-	for _, token := range tokens {
+	for i, token := range tokens {
+		if syntax.IsOperator(tokens, i, "(") {
+			parenDepth++
+			continue
+		}
+		if syntax.IsOperator(tokens, i, ")") {
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			continue
+		}
 		if at < len(hits) && token.Start == hits[at].Start {
 			at++
 			if !state.endsStatement() {
@@ -127,8 +158,12 @@ func walkStatementEnds(
 			state = blockState{}
 			continue
 		}
-		if syntax.IsWordKind(token.Kind) {
-			state.readWord(token.Text)
+		if parenDepth == 0 && syntax.IsWordKind(token.Kind) {
+			nextWord := ""
+			if i+1 < len(tokens) && syntax.IsWordKind(tokens[i+1].Kind) {
+				nextWord = tokens[i+1].Text
+			}
+			state.readWord(token.Text, nextWord)
 		}
 	}
 }

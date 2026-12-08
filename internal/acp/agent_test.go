@@ -75,12 +75,12 @@ func buildHooks(held *collectedReply, allow bool) ai.RunHooks {
 			defer held.guard.Unlock()
 			held.text.WriteString(delta)
 		},
-		StartToolStep: func(label string) {
+		StartToolStep: func(_, label string) {
 			held.guard.Lock()
 			defer held.guard.Unlock()
 			held.steps = append(held.steps, label)
 		},
-		FinishToolStep: func() {
+		FinishToolStep: func(string) {
 			held.guard.Lock()
 			defer held.guard.Unlock()
 			held.ends++
@@ -407,8 +407,8 @@ func TestAToolCallWithContentIsStillAStep(t *testing.T) {
 	steps := []string{}
 	open.hooks = ai.RunHooks{
 		StartTextBlock: func() {}, AppendText: func(string) {},
-		StartToolStep:  func(label string) { steps = append(steps, label) },
-		FinishToolStep: func() {},
+		StartToolStep:  func(_, label string) { steps = append(steps, label) },
+		FinishToolStep: func(string) {},
 		LogEvent:       func(string) {},
 	}
 	open.id = "session-1"

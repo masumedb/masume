@@ -101,6 +101,7 @@ func WriteScript(ctx context.Context, request ScriptRequest) (Script, error) {
 			return Script{}, err
 		}
 	}
+	writer.flushDroppedTables()
 
 	script := Script{Notes: writer.notes}
 	for _, phase := range writer.phases {
@@ -133,6 +134,8 @@ type scriptWriter struct {
 	// The indexes and constraints, by table and name, that a SQL Server column change
 	// drops and creates again.
 	recreated map[string]bool
+	// Tables scheduled for DROP TABLE, emitted in FK-safe dependency order.
+	droppedTables []string
 }
 
 func indexTables(snapshot Snapshot) map[string]TableSnapshot {
@@ -220,8 +223,106 @@ func (writer *scriptWriter) dropRelation(table db.TableRef) {
 	case db.RelationMaterializedView:
 		writer.add(phaseDropViews, "DROP MATERIALIZED VIEW "+name+";")
 	default:
-		writer.add(phaseDropTables, "DROP TABLE "+name+";")
+		writer.droppedTables = append(writer.droppedTables, table.Name)
 	}
+}
+
+// flushDroppedTables emits DROP TABLE statements with referencing (child) tables before
+// referenced (parent) tables so foreign key constraints do not fail the drop.
+func (writer *scriptWriter) flushDroppedTables() {
+	if len(writer.droppedTables) == 0 {
+		return
+	}
+	droppedSet := map[string]bool{}
+	for _, name := range writer.droppedTables {
+		droppedSet[name] = true
+	}
+	// parents[child] lists dropped tables that child references via FOREIGN KEY.
+	parents := map[string][]string{}
+	for _, name := range writer.droppedTables {
+		snap, ok := writer.sources[name]
+		if !ok {
+			continue
+		}
+		for _, c := range snap.Constraints {
+			if c.Kind != db.ConstraintForeignKey {
+				continue
+			}
+			if ref := findReferencedTable(c.Definition); ref != "" && ref != name && droppedSet[ref] {
+				if !slices.Contains(parents[name], ref) {
+					parents[name] = append(parents[name], ref)
+				}
+			}
+		}
+	}
+	// Kahn's topological sort: a parent cannot be dropped until all children referencing it are dropped.
+	childrenOf := map[string][]string{}
+	inDegree := map[string]int{}
+	for _, name := range writer.droppedTables {
+		inDegree[name] = 0
+	}
+	for child, refs := range parents {
+		for _, parent := range refs {
+			childrenOf[child] = append(childrenOf[child], parent)
+			inDegree[parent]++
+		}
+	}
+	ready := []string{}
+	for _, name := range writer.droppedTables {
+		if inDegree[name] == 0 {
+			ready = append(ready, name)
+		}
+	}
+	slices.Sort(ready)
+	ordered := make([]string, 0, len(writer.droppedTables))
+	for len(ready) > 0 {
+		current := ready[0]
+		ready = ready[1:]
+		ordered = append(ordered, current)
+		for _, parent := range childrenOf[current] {
+			inDegree[parent]--
+			if inDegree[parent] == 0 {
+				ready = append(ready, parent)
+				slices.Sort(ready)
+			}
+		}
+	}
+	// Append any remaining tables (e.g., cyclic FKs) in deterministic order.
+	if len(ordered) < len(writer.droppedTables) {
+		emitted := map[string]bool{}
+		for _, name := range ordered {
+			emitted[name] = true
+		}
+		for _, name := range writer.droppedTables {
+			if !emitted[name] {
+				ordered = append(ordered, name)
+			}
+		}
+	}
+	for _, name := range ordered {
+		writer.add(phaseDropTables, "DROP TABLE "+writer.quote(name)+";")
+	}
+}
+
+// findReferencedTable extracts the target table name following REFERENCES in a FK definition.
+func findReferencedTable(definition string) string {
+	tokens := syntax.ReadCodeTokens(definition, syntax.FlavourSqlserver)
+	for i, tok := range tokens {
+		if !syntax.IsWordKind(tok.Kind) || tok.Text != "references" {
+			continue
+		}
+		name, ok := syntax.ReadIdentifier(definition, tokens, i+1)
+		if !ok {
+			return ""
+		}
+		if syntax.IsOperator(tokens, i+2, ".") {
+			if table, hasTable := syntax.ReadIdentifier(definition, tokens, i+3); hasTable {
+				return table
+			}
+		}
+		return name
+	}
+	return ""
 }
 
 func (writer *scriptWriter) createRelation(target TableSnapshot) error {

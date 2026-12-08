@@ -21,7 +21,7 @@ func ApplySetting(
 ) (SettingsSources, []TableUpdate, error) {
 	switch {
 	case strings.HasPrefix(key, ItemProfilePrefix):
-		return applyServedProfile(sources, strings.TrimPrefix(key, ItemProfilePrefix))
+		return applyServedProfile(sources, strings.TrimPrefix(key, ItemProfilePrefix), value)
 	case strings.HasPrefix(key, ItemPathPrefix):
 		return applyRemovedPath(sources, strings.TrimPrefix(key, ItemPathPrefix))
 	case strings.HasPrefix(key, ItemChordPrefix):
@@ -380,26 +380,51 @@ func applyMcpSetting(
 	return sources, []TableUpdate{buildMcpUpdate(config)}, nil
 }
 
-// applyServedProfile opens one connection to an agent outside masume, or closes it.
+// applyServedProfile opens one connection to an agent outside masume or closes it, and sets
+// the access of its profile. An empty value opens a closed connection and closes an open one.
 func applyServedProfile(
-	sources SettingsSources, name string,
+	sources SettingsSources, name, value string,
 ) (SettingsSources, []TableUpdate, error) {
 	config := sources.Mcp
-	kept := make([]string, 0, len(config.Profiles)+1)
-	found := false
-	for _, held := range config.Profiles {
-		if held == name {
-			found = true
-			continue
-		}
-		kept = append(kept, held)
+	served := ServesMcpProfile(config, name)
+	value = strings.TrimSpace(value)
+	serves := value != ServedNot
+	if value == "" {
+		serves = !served
 	}
-	if !found {
+	kept := make([]string, 0, len(config.Profiles)+1)
+	for _, held := range config.Profiles {
+		if held != name {
+			kept = append(kept, held)
+		}
+	}
+	if serves {
 		kept = append(kept, name)
 	}
 	config.Profiles = kept
 	sources.Mcp = config
-	return sources, []TableUpdate{buildMcpUpdate(config)}, nil
+	updates := []TableUpdate{buildMcpUpdate(config)}
+
+	at := slices.IndexFunc(sources.Profiles, func(held Profile) bool { return held.Name == name })
+	if !serves || value == "" || value == ServedProject || at < 0 || sources.Profiles[at].ProjectFile != "" {
+		return sources, updates, nil
+	}
+	access := McpUnset
+	if value != ServedDefault {
+		level, known := FindMcpAccess(value)
+		if !known || level == McpOff {
+			return sources, nil, FormError{Reason: "access reads " + value + ", wanted " + ServedDefault +
+				", " + strings.Join(listModeNames(McpAccessLevels[1:]), ", ")}
+		}
+		access = level
+	}
+	sources.Profiles = slices.Clone(sources.Profiles)
+	sources.Profiles[at].McpAccess = access
+	profile := TableUpdate{Header: []string{"profile", name}, Order: []string{"mcp"}, Values: map[string]any{}}
+	if access != McpUnset {
+		profile.Values["mcp"] = string(access)
+	}
+	return sources, append(updates, profile), nil
 }
 
 // applyAddedPath adds one notebook directory.
@@ -493,7 +518,7 @@ func buildAgentUpdate(config AiConfig, name string) TableUpdate {
 	settings := config.Agents[name]
 	update := TableUpdate{
 		Header: []string{"ai", "agents", name},
-		Order:  []string{"command", "args", "model"},
+		Order:  []string{"command", "args", "model", "env"},
 		Values: map[string]any{"command": settings.Command},
 	}
 	if len(settings.Args) > 0 {
@@ -501,6 +526,9 @@ func buildAgentUpdate(config AiConfig, name string) TableUpdate {
 	}
 	if settings.Model != "" {
 		update.Values["model"] = settings.Model
+	}
+	if len(settings.Env) > 0 {
+		update.Values["env"] = settings.Env
 	}
 	return update
 }

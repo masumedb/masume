@@ -15,6 +15,15 @@ var systemSchemaList = func() string {
 	return "(" + strings.Join(named, ", ") + ")"
 }()
 
+// The online databases the login can open.
+const listDatabasesSQL = `
+  select d.name as [name]
+    from sys.databases d
+   where d.state = 0
+     and has_dbaccess(d.name) = 1
+   order by d.name
+`
+
 // The schemas of the connected database, including a schema that holds nothing.
 var listSchemasSQL = `
   select s.name as [name]
@@ -110,6 +119,31 @@ var listRelationshipsSQL = `
     join sys.tables rt on rt.object_id = fk.referenced_object_id
    where lower(schema_name(pt.schema_id)) not in ` + systemSchemaList + `
    order by schema_name(pt.schema_id), pt.name, fk.name
+`
+
+var listTableReferrersSQL = `
+  select fk.name as [name],
+         schema_name(pt.schema_id) as [schema],
+         pt.name as [table],` + foreignKeyColumnsExpression + `
+    from sys.foreign_keys fk
+    join sys.tables pt on pt.object_id = fk.parent_object_id
+    join sys.tables rt on rt.object_id = fk.referenced_object_id
+   where fk.referenced_object_id = object_id(@p1)
+   order by schema_name(pt.schema_id), pt.name, fk.name
+`
+
+const listTableTriggersSQL = `
+  select schema_name(t.schema_id) as [schema],
+         tr.name as [name],
+         t.name as detail,
+         (select string_agg(lower(replace(te.type_desc, '_', ' ')), ', ')
+            from sys.trigger_events te
+           where te.object_id = tr.object_id) as events
+    from sys.triggers tr
+    join sys.tables t on t.object_id = tr.parent_id
+   where tr.parent_id = object_id(@p1)
+     and tr.is_ms_shipped = 0
+   order by tr.name
 `
 
 const listIndexesSQL = `

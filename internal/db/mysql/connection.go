@@ -4,7 +4,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"fmt"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,7 +80,7 @@ func buildMysqlDsn(profile cfg.Profile, password string) (string, error) {
 	config.Passwd = password
 	config.Net = "tcp"
 	dialHost, dialPort := profile.DialAddress()
-	config.Addr = fmt.Sprintf("%s:%d", dialHost, dialPort)
+	config.Addr = net.JoinHostPort(dialHost, strconv.Itoa(dialPort))
 
 	tlsName, mayFallBack := "false", false
 	// A unix socket carries no TLS, and the driver dials the file itself.

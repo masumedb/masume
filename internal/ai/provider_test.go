@@ -146,8 +146,8 @@ func collectRun(t *testing.T, model Model, request Request) (RunResult, []string
 			}
 		},
 		AppendText:     func(delta string) { text.WriteString(delta) },
-		StartToolStep:  func(label string) { steps = append(steps, label) },
-		FinishToolStep: func() {},
+		StartToolStep:  func(_, label string) { steps = append(steps, label) },
+		FinishToolStep: func(string) {},
 		CallTool: func(_ context.Context, name string, input map[string]any) string {
 			return `{"called":"` + name + `","limit":` +
 				EncodeToolOutput(input["limit"]) + `}`
@@ -423,8 +423,8 @@ func TestARunThatWasStoppedWritesNothingMore(t *testing.T) {
 	result, err := RunChat(ctx, model, buildTestRequest(), cfg.DefaultMaxToolSteps, RunHooks{
 		StartTextBlock: func() {},
 		AppendText:     func(delta string) { written.WriteString(delta) },
-		StartToolStep:  func(string) { stop() },
-		FinishToolStep: func() {},
+		StartToolStep:  func(string, string) { stop() },
+		FinishToolStep: func(string) {},
 		CallTool:       func(context.Context, string, map[string]any) string { return "{}" },
 		LogEvent:       func(string) {},
 	})
@@ -500,5 +500,36 @@ func TestReadServerEventsKeepsTheDataAfterTheFirstSpace(t *testing.T) {
 	}
 	if len(read) != 2 || read[0] != " held\nmore" || read[1] != `{"a":1}` {
 		t.Errorf("the events read as %q", read)
+	}
+}
+
+func TestStreamingClientStripsAPIKeyOnCrossOriginRedirect(t *testing.T) {
+	var targetAPIKey, targetAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetAPIKey = r.Header.Get("x-api-key")
+		targetAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v1/messages", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	body, err := sendJSON(context.Background(), redirector.URL+"/v1/messages", map[string]string{
+		"x-api-key":     "anthropic-secret-key",
+		"Authorization": "Bearer openai-secret-key",
+	}, map[string]any{"ok": true})
+	if err != nil {
+		t.Fatalf("sendJSON failed: %v", err)
+	}
+	_ = body.Close()
+
+	if targetAPIKey != "" {
+		t.Errorf("cross-origin redirect leaked x-api-key: %q", targetAPIKey)
+	}
+	if targetAuth != "" {
+		t.Errorf("cross-origin redirect leaked Authorization: %q", targetAuth)
 	}
 }

@@ -88,6 +88,8 @@ type Capabilities struct {
 	SortsRead      bool
 	TruncatesTable bool
 	WritesDDL      bool
+	// True if the dialect writes the statements that copy a table with its rows.
+	CopiesTable bool
 	// True if a new table needs a primary key that an import cannot read from a file.
 	NeedsTableKey bool
 	// True if SQL writes support affected row and relation previews.
@@ -102,6 +104,8 @@ type Capabilities struct {
 	StoresDocuments bool
 	// True if each tab can open a session of its own.
 	OpensTabSessions bool
+	// True if the server lists its databases and a connection can switch to another one.
+	ListsDatabases bool
 }
 
 // EngineInfo is the engine metadata available before connection. Query support adds the dialect and language.
@@ -121,9 +125,15 @@ type EngineInfo struct {
 	PasswordWithoutUser bool
 	// True where a connection needs the name of one database. A MySQL-protocol server
 	// connects without one.
-	NeedsDatabase  bool
-	URLSchemes     []string
-	DefaultSSLMode SSLMode
+	NeedsDatabase bool
+	// DefaultURLDatabase is the database a URL without one connects to.
+	DefaultURLDatabase string
+	// DefaultURLDatabaseFromUser uses the URL user name as the default database when true.
+	DefaultURLDatabaseFromUser bool
+	// SupportsMultiHost is true when the driver accepts a comma-separated host list.
+	SupportsMultiHost bool
+	URLSchemes        []string
+	DefaultSSLMode    SSLMode
 	// The full names of the schemas this server reserves for itself.
 	SystemSchemas []string
 	// The name prefixes of the schemas this server creates for itself.
@@ -165,10 +175,12 @@ var postgresCapabilities = Capabilities{
 	SortsRead:           true,
 	TruncatesTable:      true,
 	WritesDDL:           true,
+	CopiesTable:         true,
 	PlansWrites:         true,
 	TakesReadOnlyMode:   true,
 	JoinsTables:         true,
 	OpensTabSessions:    true,
+	ListsDatabases:      true,
 
 	AppliesChangesTogether: true,
 }
@@ -189,6 +201,7 @@ var sqliteCapabilities = Capabilities{
 	// SQLite empties a table with a delete of every row.
 	TruncatesTable:         false,
 	WritesDDL:              true,
+	CopiesTable:            true,
 	PlansWrites:            true,
 	TakesReadOnlyMode:      true,
 	JoinsTables:            true,
@@ -213,12 +226,14 @@ var sqlserverCapabilities = Capabilities{
 	SortsRead:        true,
 	TruncatesTable:   true,
 	WritesDDL:        true,
+	CopiesTable:      true,
 	PlansWrites:      true,
 	// The server has no read-only session, so this client blocks the write.
 	TakesReadOnlyMode:      true,
 	JoinsTables:            true,
 	AppliesChangesTogether: true,
 	OpensTabSessions:       true,
+	ListsDatabases:         true,
 }
 
 func withSqlite(change func(*Capabilities)) Capabilities {
@@ -255,6 +270,7 @@ var mongoCapabilities = Capabilities{
 	TakesReadOnlyMode: true,
 	// Atomic changes require transactions. The connected session checks deployment support.
 	AppliesChangesTogether: true,
+	ListsDatabases:         true,
 }
 
 var cassandraCapabilities = Capabilities{
@@ -297,6 +313,7 @@ var clickhouseCapabilities = Capabilities{
 	SortsRead:       true,
 	TruncatesTable:  true,
 	WritesDDL:       true,
+	CopiesTable:     true,
 	// A write is a mutation of its own shape, which the write plan does not read.
 	PlansWrites: false,
 	// `set readonly = 1` refuses every write on the server.
@@ -305,12 +322,14 @@ var clickhouseCapabilities = Capabilities{
 	// Without a transaction, every change stands on its own.
 	AppliesChangesTogether: false,
 	OpensTabSessions:       true,
+	ListsDatabases:         true,
 }
 
 var engineRegistry = map[Engine]EngineInfo{
 	EnginePostgres: {
 		Engine: EnginePostgres, Family: FamilyPostgres, Capabilities: postgresCapabilities,
 		DefaultPort: 5432, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		URLSchemes:    []string{"postgres", "postgresql"},
 		SystemSchemas: postgresCatalogSchemas, SystemSchemaPrefixes: postgresOwnPrefixes,
 	},
@@ -322,6 +341,7 @@ var engineRegistry = map[Engine]EngineInfo{
 			capabilities.ReportsServerLoad = false
 		}),
 		DefaultPort: 26257, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		URLSchemes:           []string{"cockroachdb"},
 		SystemSchemas:        append(append([]string{}, postgresCatalogSchemas...), "pg_extension", "crdb_internal"),
 		SystemSchemaPrefixes: postgresOwnPrefixes,
@@ -329,6 +349,7 @@ var engineRegistry = map[Engine]EngineInfo{
 	EngineTimescale: {
 		Engine: EngineTimescale, Family: FamilyPostgres, Capabilities: postgresCapabilities,
 		DefaultPort: 5432, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		SystemSchemas:        postgresCatalogSchemas,
 		SystemSchemaPrefixes: append(append([]string{}, postgresOwnPrefixes...), "_timescaledb_", "timescaledb_"),
 	},
@@ -344,6 +365,7 @@ var engineRegistry = map[Engine]EngineInfo{
 			capabilities.OpensTabSessions = false
 		}),
 		DefaultPort: 5439, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		URLSchemes: []string{"redshift"},
 		// The cluster accepts a TLS connection only.
 		DefaultSSLMode:       SSLRequire,
@@ -353,11 +375,13 @@ var engineRegistry = map[Engine]EngineInfo{
 	EngineNeon: {
 		Engine: EngineNeon, Family: FamilyPostgres, Capabilities: postgresCapabilities,
 		DefaultPort: 5432, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true, DefaultSSLMode: SSLRequire,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		SystemSchemas: postgresCatalogSchemas, SystemSchemaPrefixes: postgresOwnPrefixes,
 	},
 	EngineSupabase: {
 		Engine: EngineSupabase, Family: FamilyPostgres, Capabilities: postgresCapabilities,
 		DefaultPort: 5432, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true, DefaultSSLMode: SSLRequire,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		SystemSchemas: append(append([]string{}, postgresCatalogSchemas...),
 			"auth", "storage", "realtime", "graphql", "graphql_public", "extensions",
 			"vault", "supabase_functions", "supabase_migrations", "pgbouncer", "net", "cron"),
@@ -366,6 +390,7 @@ var engineRegistry = map[Engine]EngineInfo{
 	EngineAuroraPostgres: {
 		Engine: EngineAuroraPostgres, Family: FamilyPostgres, Capabilities: postgresCapabilities,
 		DefaultPort: 5432, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		SystemSchemas:        postgresCatalogSchemas,
 		SystemSchemaPrefixes: append(append([]string{}, postgresOwnPrefixes...), "aws_", "rds_"),
 	},
@@ -373,6 +398,7 @@ var engineRegistry = map[Engine]EngineInfo{
 		Engine: EngineYugabyte, Family: FamilyPostgres,
 		Capabilities: postgresCapabilities,
 		DefaultPort:  5433, NeedsUser: true, NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabaseFromUser: true, SupportsMultiHost: true,
 		URLSchemes:    []string{"yugabytedb"},
 		SystemSchemas: postgresCatalogSchemas, SystemSchemaPrefixes: postgresOwnPrefixes,
 	},
@@ -400,6 +426,8 @@ var engineRegistry = map[Engine]EngineInfo{
 	EnginePlanetscale: {
 		Engine: EnginePlanetscale, Family: FamilyMysql,
 		Capabilities: withMysql(func(capabilities *Capabilities) {
+			// A password of the service reaches one database.
+			capabilities.ListsDatabases = false
 			capabilities.HasServerSessions = false
 			capabilities.CancelsRunningQuery = false
 			capabilities.ReportsLockWaits = false
@@ -447,6 +475,7 @@ var engineRegistry = map[Engine]EngineInfo{
 		}),
 		// The cluster accepts a TLS connection only.
 		NeedsPassword: true, NeedsDatabase: true, DefaultSSLMode: SSLRequire,
+		DefaultURLDatabase: "admin", SupportsMultiHost: true,
 		DefaultPort:   27017,
 		SystemSchemas: []string{"admin", "config", "local"},
 	},
@@ -488,7 +517,7 @@ var engineRegistry = map[Engine]EngineInfo{
 			// set as one unit.
 			AppliesChangesTogether: true,
 		},
-		DefaultPort: 6379, NeedsDatabase: true,
+		DefaultPort: 6379, NeedsDatabase: true, DefaultURLDatabase: "0",
 		URLSchemes:          []string{"redis", "rediss"},
 		PasswordWithoutUser: true,
 	},
@@ -512,6 +541,7 @@ var engineRegistry = map[Engine]EngineInfo{
 		Capabilities: mongoCapabilities,
 		// A username enables authentication and password lookup. Profiles without a user omit authentication.
 		NeedsPassword: true, NeedsDatabase: true,
+		DefaultURLDatabase: "admin", SupportsMultiHost: true,
 		DefaultPort:   27017,
 		URLSchemes:    []string{"mongodb", "mongodb+srv"},
 		SystemSchemas: []string{"admin", "config", "local"},
@@ -557,6 +587,14 @@ func ListEngineInfo() []EngineInfo {
 // FindEngine parses the text as an engine name.
 func FindEngine(written string) (Engine, bool) {
 	return FindAllowed(Engines, strings.ToLower(strings.TrimSpace(written)))
+}
+
+// ResolveDefaultURLDatabase returns the database a URL without one connects to.
+func (info EngineInfo) ResolveDefaultURLDatabase(user string) string {
+	if info.DefaultURLDatabaseFromUser {
+		return user
+	}
+	return info.DefaultURLDatabase
 }
 
 // HoldsSystemSchema is true if the server reserves that schema for itself.

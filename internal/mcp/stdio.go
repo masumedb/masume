@@ -36,9 +36,11 @@ func ServeOverStdio(
 	ctx context.Context, responder *Responder, input io.Reader, write func(line string),
 ) {
 	reader := bufio.NewReader(input)
+	serveCtx, cancelServe := context.WithCancel(ctx)
 	answering := sync.WaitGroup{}
-	// Wait for accepted calls before returning.
+	// Cancel in-flight calls (e.g. pending confirmations) when stdin closes before waiting.
 	defer answering.Wait()
+	defer cancelServe()
 	// Capacity for the calls that released the reader and still run.
 	room := make(chan struct{}, maxCallsAtOnce)
 
@@ -50,7 +52,7 @@ func ServeOverStdio(
 			continue
 		}
 		if strings.TrimSpace(line) != "" {
-			answerOneLine(ctx, responder, &answering, room, line, write)
+			answerOneLine(serveCtx, responder, &answering, room, line, write)
 		}
 		if err != nil {
 			return

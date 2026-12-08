@@ -120,7 +120,16 @@ func isAllowedSetting(setting string) bool {
 // changesGuardedSetting is true where a setting function changes a setting outside the allowlist.
 func changesGuardedSetting(tokens []syntax.CodeToken) bool {
 	for at, token := range tokens {
-		if !syntax.IsWordKind(token.Kind) || !settingFunctions[token.Text] {
+		name := ""
+		switch {
+		case syntax.IsWordKind(token.Kind):
+			name = token.Text
+		case token.Kind == syntax.TokenQuoted:
+			name = strings.ToLower(syntax.UnquoteIdentifier(token.Text))
+		default:
+			continue
+		}
+		if !settingFunctions[name] {
 			continue
 		}
 		if !syntax.IsOperator(tokens, at+1, "(") {
@@ -163,6 +172,82 @@ func readOpeningWordInside(tokens []syntax.CodeToken) string {
 	return ""
 }
 
+// isAllowedSettingSegment validates one SET/RESET target segment.
+func isAllowedSettingSegment(segment, full []syntax.CodeToken) bool {
+	at := 0
+	if scope, present := syntax.TokenAt(segment, at); present {
+		if serverSettingScopes[scope.Text] {
+			return false
+		}
+		if sessionScopes[scope.Text] {
+			at++
+		}
+	}
+
+	named, present := syntax.TokenAt(segment, at)
+	if !present {
+		return false
+	}
+	// Transaction modes with READ WRITE are classified as writes.
+	if named.Text == "transaction" || named.Text == "characteristics" {
+		return !holdsReadWritePhrase(full)
+	}
+
+	setting := named.Text
+	// PostgreSQL writes one setting as two words.
+	if setting == "time" {
+		if next, follows := syntax.TokenAt(segment, at+1); follows && next.Text == "zone" {
+			setting = "timezone"
+		}
+	}
+	return isAllowedSetting(setting)
+}
+
+// splitTopLevelCommas splits tokens at commas outside parentheses.
+func splitTopLevelCommas(tokens []syntax.CodeToken) [][]syntax.CodeToken {
+	segments := [][]syntax.CodeToken{}
+	depth := 0
+	start := 0
+	for at := range tokens {
+		if syntax.IsOperator(tokens, at, "(") {
+			depth++
+			continue
+		}
+		if syntax.IsOperator(tokens, at, ")") {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 && syntax.IsOperator(tokens, at, ",") {
+			segments = append(segments, tokens[start:at])
+			start = at + 1
+		}
+	}
+	return append(segments, tokens[start:])
+}
+
+// hasTopLevelEquals is true when tokens contain `=` or `:=` outside parentheses.
+func hasTopLevelEquals(tokens []syntax.CodeToken) bool {
+	depth := 0
+	for at, token := range tokens {
+		if syntax.IsOperator(tokens, at, "(") {
+			depth++
+			continue
+		}
+		if syntax.IsOperator(tokens, at, ")") {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 && token.Kind == syntax.TokenOperator && (token.Text == "=" || token.Text == ":=") {
+			return true
+		}
+	}
+	return false
+}
+
 // isSettingStatement checks SET, RESET, and PRAGMA forms eligible for read-only classification.
 func isSettingStatement(tokens []syntax.CodeToken, opening string) bool {
 	if opening == "pragma" {
@@ -172,33 +257,29 @@ func isSettingStatement(tokens []syntax.CodeToken, opening string) bool {
 		return true
 	}
 
-	at := 1
-	if scope, present := syntax.TokenAt(tokens, at); present {
-		if serverSettingScopes[scope.Text] {
-			return false
-		}
-		if sessionScopes[scope.Text] {
-			at++
-		}
-	}
-
-	named, present := syntax.TokenAt(tokens, at)
-	if !present {
+	segments := splitTopLevelCommas(tokens[1:])
+	if len(segments) == 0 || !isAllowedSettingSegment(segments[0], tokens) {
 		return false
 	}
-	// Transaction modes with READ WRITE are classified as writes.
-	if named.Text == "transaction" || named.Text == "characteristics" {
-		return !holdsReadWritePhrase(tokens)
+	if opening != "set" {
+		return true
 	}
-
-	setting := named.Text
-	// PostgreSQL writes one setting as two words.
-	if setting == "time" {
-		if next, follows := syntax.TokenAt(tokens, at+1); follows && next.Text == "zone" {
-			setting = "timezone"
+	// MySQL allows multiple comma-separated assignments in one SET statement (e.g.,
+	// `SET time_zone = '+00:00', transaction_read_only = 0`), while PostgreSQL allows
+	// comma-separated list values (`SET search_path = public, app`). Any subsequent
+	// segment that introduces an assignment or a server scope must also be allowlisted.
+	for _, segment := range segments[1:] {
+		first, present := syntax.TokenAt(segment, 0)
+		if !present {
+			continue
+		}
+		if hasTopLevelEquals(segment) || serverSettingScopes[first.Text] || sessionScopes[first.Text] {
+			if !isAllowedSettingSegment(segment, tokens) {
+				return false
+			}
 		}
 	}
-	return isAllowedSetting(setting)
+	return true
 }
 
 // definesRoutine detects stored routine definitions. MySQL bodies contain code tokens; PostgreSQL bodies commonly use dollar-quoted strings.

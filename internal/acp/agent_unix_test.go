@@ -3,6 +3,7 @@
 package acp
 
 import (
+	"context"
 	"os"
 	"syscall"
 	"testing"
@@ -12,7 +13,7 @@ import (
 // The agent therefore leads a process group, and the group is what ends.
 func TestAnAgentLeadsItsOwnProcessGroup(t *testing.T) {
 	held := openFakeAgent(t, scriptWaits)
-	child, open, err := held.start(RunLogHooks())
+	child, open, err := held.start(context.Background(), RunLogHooks())
 	if err != nil {
 		t.Fatalf("the agent did not start: %v", err)
 	}

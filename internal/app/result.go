@@ -9,6 +9,7 @@ import (
 	"github.com/masumedb/masume/internal/query"
 	"github.com/masumedb/masume/internal/query/statement"
 	"github.com/masumedb/masume/internal/query/syntax"
+	"github.com/masumedb/masume/internal/writeplan"
 )
 
 // QueryStateKind is the state of one run.
@@ -73,6 +74,9 @@ type StatementResult struct {
 	StartedAt time.Time
 	// The time the answer arrived, which the statistics show next to the start time.
 	FinishedAt time.Time
+	// Undo is the undo of a write that ran with a write plan. An empty table name is a run
+	// without a write plan.
+	Undo writeplan.Undo
 }
 
 // BuildStatementLabel returns the first table reference, opening keyword, or a generic statement label.

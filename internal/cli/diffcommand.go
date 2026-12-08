@@ -91,7 +91,7 @@ func parseDiffArguments(argv []string) (diffInvocation, error) {
 		case argument == "--sql":
 			held.script = true
 		case strings.HasPrefix(argument, "-"):
-			return diffInvocation{}, failArgument("unknown masume diff option: " + argument)
+			return diffInvocation{}, failArgument("unknown " + program + " diff option: " + argument)
 		case strings.TrimSpace(argument) == "":
 			return diffInvocation{}, failArgument("arguments cannot be empty")
 		default:
@@ -100,7 +100,7 @@ func parseDiffArguments(argv []string) (diffInvocation, error) {
 	}
 	if !held.help && len(held.sides) != 2 {
 		return diffInvocation{}, failArgument(fmt.Sprintf(
-			"masume diff requires two connections, a source and a target; received %d",
+			program+" diff requires two connections, a source and a target; received %d",
 			len(held.sides)))
 	}
 	return held, nil
@@ -112,12 +112,12 @@ func resolveDiffSide(side diffSide, profiles []cfg.Profile) (cfg.Profile, string
 		invocation{target: side.target, profileName: side.profileName},
 		profiles, func(string) string { return "" })
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return cfg.Profile{}, "", 2
 	}
 	password, err := cfg.ResolveProfilePassword(*start)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return cfg.Profile{}, "", headless.CodeConnection
 	}
 	return *start, password, headless.CodeOK
@@ -127,12 +127,12 @@ func resolveDiffSide(side diffSide, profiles []cfg.Profile) (cfg.Profile, string
 func runDiffCommand(argv []string) int {
 	held, err := parseDiffArguments(argv)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
-		fmt.Fprintln(os.Stderr, "run masume diff --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
+		fmt.Fprintln(os.Stderr, "run "+program+" diff --help for usage")
 		return 2
 	}
 	if held.help {
-		fmt.Println(diffUsage)
+		fmt.Println(nameProgram(diffUsage))
 		return 0
 	}
 

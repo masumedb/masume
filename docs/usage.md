@@ -10,7 +10,7 @@ A profile with a `group` is listed under a group header. `group = "work/shop"` p
 
 The filter field is above the list, and `/` focuses it. The filter matches the name, group, environment, engine, and target. A filter shows every group unfolded. Up, Down, and Enter still work while the field has focus. Esc leaves the field and keeps the filter. `Ctrl+U` clears the field.
 
-`n` opens a new connection form. `e` edits the selected profile. In the form, `Ctrl+T` tests the connection and `Ctrl+S` saves the profile. The `ssh tunnel` toggle shows the SSH fields. See [SSH tunnel](configuration.md#ssh-tunnel). The `tls files` toggle shows the certificate fields, and `Enter` on a file path field opens a file picker. The line under the fields shows what the selected `auth`, `sslmode` or `confirm` value does. See [Certificate files](configuration.md#certificate-files).
+`n` opens a new connection form. `e` edits the selected profile. `c` opens the form on a copy of the selected profile, named `<name>-copy`, `<name>-copy2` and so on, and saving it adds a new profile to the user configuration file. In the form, `Ctrl+T` tests the connection and `Ctrl+S` saves the profile. In a text field, `Ctrl+A` or Home goes to the start of the line, and `Ctrl+E` or End to the end. The `ssh tunnel` toggle shows the SSH fields. See [SSH tunnel](configuration.md#ssh-tunnel). The `tls files` toggle shows the certificate fields, and `Enter` on a file path field opens a file picker. The line under the fields shows what the selected `auth`, `sslmode` or `confirm` value does. See [Certificate files](configuration.md#certificate-files).
 
 An explicit target or `$DATABASE_URL` opens a connection directly. See [connection targets](#connection-targets), [container detection](#databases-in-a-container), and [passwords](configuration.md#passwords).
 
@@ -18,11 +18,24 @@ A connection without restored tabs starts with an empty query tab, and focus mov
 
 The tree shows every schema on the server, including empty schemas. A MySQL-family or ClickHouse profile with a `database` shows only that database. A MySQL-family profile without one shows every database on the server. See [profiles](configuration.md#profiles).
 
-In the tree, the arrow keys move, expand, and collapse nodes. `Enter` on a table opens its rows, or switches to its open tab. `o` opens another tab for that table. `i` opens the Columns view. `Enter` on a column inserts its qualified name into a query editor.
+In the tree, the arrow keys move, expand, and collapse nodes. `Enter` on a table opens its rows, or switches to its open tab. A table tab shows only the result. `o` opens another tab for that table. `i` opens the Columns view. `Enter` on a column inserts its qualified name into a query editor.
 
-`/` filters the tree. Enter keeps the filter. Esc clears the active filter entry. A filter started inside a schema searches only that schema. `f` toggles a favourite. `h` toggles system schemas. `F5` refreshes the catalog. At connect, the explorer shows the catalog of the last connection to the profile until the new read ends.
+`/` filters the tree. While typing, the cursor is on the first matching table, object, column or role, and Up and Down move it. Enter keeps the filter and opens the table or object under the cursor. Tab leaves the field and keeps the filter. Esc clears the active filter entry. A filter started inside a schema searches only that schema. `f` toggles a favourite. `h` toggles system schemas. `F5` refreshes the catalog. At connect, the explorer shows the catalog of the last connection to the profile until the new read ends.
 
-`m` opens the object menu, with SQL templates, table changes, imports, and an ER diagram. A SQL template goes into the editor and does not run. The entries depend on the object and the engine.
+`m` opens the object menu, with SQL templates, table changes, imports, and an ER diagram. A SQL template goes into the editor and does not run. The entries depend on the object and the engine. On a table, `Show DDL` opens the table tab on the DDL view, `Copy name` copies the table name, and `Count rows` counts the rows on the server and shows the count in the status bar.
+
+`Duplicate table…` asks for the name of the copy, `<table>_copy` by default, and writes the statements that create it in the same schema with every row:
+
+| Engine | Statements |
+| --- | --- |
+| PostgreSQL family | `create table … (like … including all)`, then `insert into … select * from …` |
+| Redshift | `create table … (like … including defaults)`, then `insert into … select * from …` |
+| MySQL family | `create table … like …`, then `insert into … select * from …` |
+| SQLite, Turso | `create table … as select * from …`; keys, indexes and constraints are not copied |
+| SQL Server, Azure SQL | `select * into … from …`; keys, indexes and constraints are not copied |
+| ClickHouse | `create table … as …`, then `insert into … select * from …` |
+
+Cassandra, ScyllaDB and the document and key-value engines have no table copy.
 
 ## Connection targets
 
@@ -112,9 +125,31 @@ The password line appears only when the password is in memory. Saving stores tha
 
 On a save error, the client stays open and shows the reason.
 
+## Switching databases
+
+`Alt+O d` lists the databases on the server of the connection, with the current database marked. The connection menu and the palette row `Switch database` open the same list.
+
+Enter on a database opens a session to it on the same server, with the profile, password and access mode of the connection, and closes the old session. A read-only profile stays read-only. The SSH tunnel and the pre-connect command start again for the new session.
+
+After a switch, the explorer and completion read the catalog of the new database. Open tabs keep their text and results and run nothing. The undo of the last write is dropped. The title bar shows the current database. The `database` of the profile does not change, and the next connection opens it again. A catalog read on another database is not saved for the next connection.
+
+A switch is refused while a statement, write, export, import or dump runs, and while a tab has staged changes or an open transaction.
+
+| Engine | Databases listed |
+| --- | --- |
+| PostgreSQL family | Databases that accept connections, without templates |
+| MySQL family | Every database except `mysql`, `information_schema`, `performance_schema` and `sys`. `All databases` switches to a connection with no database |
+| SQL Server, Azure SQL | Online databases the login can open |
+| ClickHouse | Every database except `system` and `information_schema` |
+| MongoDB, DocumentDB | Every database the user can list |
+
+PlanetScale, SQLite, Turso, Redis, Cassandra and ScyllaDB have no database switch.
+
 ## Editing SQL
 
 `Alt+N` opens a new query tab with editor focus. On a table tab, `Alt+E` opens the SQL of the table read in a new query tab. In a query tab, `Alt+E` writes the grid sort and server filters into the SQL.
+
+`Alt+Q` shows or hides the query editor of a query tab or a table tab. A query tab opens with the editor shown, and a table tab opens with it hidden. The result takes the height of a hidden editor. Hiding the editor shows the result pane where `Alt+D` hid it. The editor of a table tab holds the read of the table. Each tab keeps its editor state, and the state is restored with the tabs.
 
 `Ctrl+V` and the terminal paste command both paste the system clipboard.
 
@@ -126,13 +161,15 @@ Shift with a movement key extends the selection. `Ctrl+A` selects all editor tex
 
 `Alt+F` opens Find. Enter applies the search. The row under the field shows the match count as the term is typed. `Alt+W` matches whole words only. `F3` and `Shift+F3` select the next or previous match. The search matches plain substrings, including matches inside longer names.
 
-To replace, type the search term in Find and press `Ctrl+R`. Then type the replacement and press Enter. Enter replaces every match, and one editor undo reverses the whole replacement. `F4` replaces one match and selects the next one.
+To replace, type the search term in Find and press `Ctrl+R`. `Ctrl+R` with no search term opens Find. Then type the replacement and press Enter. Enter replaces every match, and one editor undo reverses the whole replacement. `F4` replaces one match and selects the next one.
 
 Search and replacement cover the whole editor buffer, including other statements, comments, and strings. A lowercase term matches either case. A term with a capital letter matches that case only. If lowercasing changes the byte length of the text, matching uses the original case.
 
 `F8` moves to the next reported SQL error. Editor undo is `Ctrl+Z`. Redo is `Ctrl+Shift+Z` or `Alt+Z`.
 
 When a failed statement has an unknown table or column name that is close to a catalog name, the error shows `did you mean NAME?`. `Alt+A` writes that name over the unknown name in the editor.
+
+The result pane of a failed run shows the failed statement under the error. `Enter` in the result pane selects that statement in the editor. `y` copies the error text. Up, Down, PageUp, PageDown and Home scroll a long error.
 
 ## Running SQL
 
@@ -142,7 +179,7 @@ Statements run in order, each with its own result. The first failure stops the b
 
 After a run from the editor, the result pane has focus. Outside text entry, `;` and `'` select the previous and next statement result. A click on the numbered result strip also selects a result.
 
-Named parameters such as `:customer_id` open a JSON value form before the run. `Ctrl+R` submits the values and Esc cancels. Each statement with parameters has its own form, and no statement runs until every form is complete.
+Named parameters such as `:customer_id` open a form before the run, with one field per parameter. A field reads `null`, `true`, `false`, a number, or a JSON array or object as that value, and anything else as text. Tab, Shift+Tab, Up and Down move between the fields. `Ctrl+J` switches between the fields and one JSON object. Enter or `Ctrl+R` submits the values, and Esc cancels. Each statement with parameters has its own form, and no statement runs until every form is complete.
 
 masume reports its state to the terminal with the Program Status Protocol (OSC 7501), and a terminal without support ignores it:
 
@@ -184,11 +221,11 @@ Changing autocommit neither commits nor rolls back an open transaction. Engine r
 
 The result strip lists the views. Outside text entry, `1` through `9` select a view by position, and comma and period select the previous and next view. View positions depend on the tab, result, and engine.
 
-Table tabs show Data, Columns, Indexes, Constraints, DDL, and Plan where supported. Query results show Data, Fields, and Plan where supported. A statement without result columns shows Statistics, including affected rows and execution time.
+Table tabs show Data, Columns, Indexes, Constraints, DDL, and Plan where supported. Query results show Data, Fields, and Plan where supported. Fields lists the type of each result column, and for a column the catalog places, its table, whether it takes NULL, and its primary or foreign key. The title of a result that takes grid edits shows `editable`. A statement without result columns shows Statistics, including affected rows and execution time.
 
 Tree appears when a result contains documents or structured values. Left and Right collapse and expand nodes. Enter opens a node. `y` copies the value. `Shift+Y` copies its path. `/`, `u`, and `c` search and reset as in the grid.
 
-In Data, the arrow keys move between cells. `v` opens the full cell value. Enter opens the full row. `g` follows a foreign key. `a` finds a column by name. `z` freezes or unfreezes the current column at the left. `Alt+Shift+Left` and `Alt+Shift+Right` move the current column.
+In Data, the arrow keys move between cells. `v` opens the full cell value. Enter opens the full row. `g` follows a foreign key. `a` opens the list of the result columns with their types. Typing filters the list, and Enter moves to the column. `z` freezes or unfreezes the current column at the left. `Alt+Shift+Left` and `Alt+Shift+Right` move the current column.
 
 A binary value longer than 32 bytes shows its first 32 bytes in hex and its size, as in `\x89504e47… (4.2MB)`. The cell viewer, the row viewer, copies, and exports use the whole value.
 
@@ -230,7 +267,7 @@ A server sort or filter runs the read again. A screen filter only hides loaded r
 
 A server filter applies to the whole statement, not only to the fetched rows. A `LIMIT` in the SQL applies after the filter, so the grid can show rows that the unfiltered statement does not return.
 
-In the `F` card, Space toggles a value. `o` keeps only the selected value, and `a` keeps all values. Enter applies the selection. Counts cover loaded rows before screen filtering. An empty `/` entry clears the screen search.
+In the `F` card, Space toggles a value. `o` keeps only the selected value, and `a` keeps all listed values. `/` filters the values, and Esc clears the filter. Enter applies the selection. Counts cover loaded rows before screen filtering. An empty `/` entry clears the screen search.
 
 Sorting, server filtering, and rerunning discard staged grid edits, after a confirmation. Answering No keeps the edits and the rows. The status bar shows the discarded changes. These operations also clear screen filters.
 
@@ -253,7 +290,13 @@ Grid writes need a writable profile, a single identifiable table, loaded column 
 | `p` | Review staged SQL |
 | `X` | Discard all staged changes, after a confirmation |
 
+Shift with an arrow key selects a range of cells, and the status bar shows its size. `d` marks every row of the range for deletion. Esc clears the range.
+
 The cell editor shows choices for known enum and boolean columns. `Ctrl+S` stages the value. `Ctrl+L` stages NULL. `Ctrl+E` stages an empty value. `Ctrl+D` stages DEFAULT. `Ctrl+F` formats JSON in a JSON cell editor. In the card, these keys do not run their global actions.
+
+`Ctrl+T` in the cell viewer or the cell editor shows a JSON object or array as a tree, and `Ctrl+T` again shows the text. The next card opens in the same form. In the tree, `←` `→` fold and unfold, `y` copies the value, and `Y` copies the JSON path. In the cell editor tree, `e` edits the value, `n` adds a value after the selected row, and `d` removes the selected row. `Tab` moves between the name and the value of a member.
+
+A staged new row shows as `+ new` at the end of the grid, and a row with a staged cell edit has `*` in the gutter. `v` shows the staged value of a cell.
 
 Staging does not write to the database. The right side of the status bar shows the staged count and the review key: `● 3 staged · p to review`. In the review card, `Ctrl+Y` applies the changes, `x` discards them, and Esc returns without applying. On a profile with `write_plan`, the write plan opens before the changes are written. A failed apply keeps the staged changes. On an engine without atomic staged writes, masume asks before it applies several changes one by one. A failure can leave earlier changes written.
 
@@ -272,6 +315,8 @@ Neither editor undo nor grid undo reverses a database write that ran. `Alt+U` ne
 ## Copy and export
 
 `y` opens the grid copy menu. The formats are cell, row JSON, result CSV, result JSON, result Markdown, result INSERT statements, and column IN clause. `C c`, `C j`, `C m`, and `C i` copy the whole loaded result directly. These sequences start with an uppercase C.
+
+With a range of cells selected, the cell copy copies the range as tab-separated text, one line per row.
 
 Result and column copies include every loaded row, including rows hidden by screen filters. They use the original values, ignore masks, and do not apply staged edits. Copies never fetch more rows. INSERT copies need a table target.
 
@@ -375,7 +420,7 @@ In Plan, `r` toggles the raw server plan. `y` copies the raw plan. `i` asks AI t
 
 ## ER diagram
 
-`m` on a table opens the object menu, and `ER diagram` draws the table with its foreign keys. The tables the table refers to are on the right. The tables that refer to it are on the left. A table that refers to itself has a loop on its right side. An arrow points at the referenced column. The lines of keys that end at the same column join into one arrow.
+`m` on a table opens the object menu, and `ER diagram` draws the table with its foreign keys. On a table tab, the palette row `ER diagram` does the same. The tables the table refers to are on the right. The tables that refer to it are on the left. A table that refers to itself has a loop on its right side. An arrow points at the referenced column. The lines of keys that end at the same column join into one arrow.
 
 A box shows every column of the table in the middle. A box of a related table shows its first 10 columns and every column a key joins. `…` counts the rest.
 
@@ -387,11 +432,21 @@ A box shows every column of the table in the middle. A box of a related table sh
 
 `Alt+W` closes a tab. `Alt+Shift+W` reopens the last closed tab of the session. Closing a tab with staged edits prompts to apply, discard, or cancel. Closing a tab with an open transaction asks first, and rolls the transaction back. The last tab stays open. `Ctrl+W` closes the connection, after a confirmation when there are several tabs, staged changes, or an open transaction.
 
-`Ctrl+N` returns to the connection picker. `Alt+Left` and `Alt+Right` switch open connections. `Alt+S` toggles the sidebar. `Alt+D` toggles the result pane.
+`Alt+O i` opens the connection details: engine, host or file, database, user, TLS, access mode and autocommit. `Ctrl+N` in the card opens the connection picker.
 
-`Ctrl+P` saves the query under a name. On a notebook tab, `Ctrl+P` writes the notebook file. `Ctrl+Q` opens saved queries. `Ctrl+T` opens query history. Typing filters either list. Enter replaces the current query text, and `Alt+Enter` loads the query into a new tab. On a table or object tab, both keys open a query tab. Loading does not run the SQL.
+`Ctrl+N` returns to the connection picker. `Alt+Left` and `Alt+Right` switch open connections. `Ctrl+1` through `Ctrl+9` select an open connection by its number, in the order the connections opened. `Alt+S` toggles the sidebar. `Alt+D` toggles the result pane. On a tab with the editor hidden, the result pane stays shown.
+
+`Ctrl+P` saves the query under a name. On a notebook tab, `Ctrl+P` writes the notebook file. `Ctrl+Q` opens saved queries. `Ctrl+T` opens query history. Typing filters either list. Enter replaces the current query text, and `Alt+Enter` loads the query into a new tab. On a table or object tab, both keys open a query tab. Loading does not run the SQL. `Ctrl+R` loads the selected query and runs it. A long or multi-line statement of the selected entry is shown in full under the list, and history also shows its error.
 
 `Ctrl+D` removes the selected personal saved query. Project queries are edited in the [project file](configuration.md#project-file).
+
+## SQL files
+
+`Alt+O O` opens an SQL file in a new query tab. The tab shows the file name and is bound to that file. A file already open comes forward. `Alt+O S` writes the editor text to the bound file, and asks for a path on a tab without one. `Alt+O Shift+S` asks for a new path and binds the tab to it. The path is typed in a prompt.
+
+A dot on the tab marks text that differs from the file. Closing such a tab asks to save, discard, or keep the tab. The bound path and the unsaved text are restored with the tabs.
+
+`Ctrl+O` in a prompt for a file path opens a file browser in the prompt card. Enter on a file puts its path in the field.
 
 On the next connect, masume restores each tab with its query text or notebook text, caret, sort, and server filters, and the active tab. Results, staged edits, transaction state, screen filters, column widths, and frozen columns are not restored. Restored query tabs do not run. Restored table and object tabs read their data when first shown.
 
@@ -403,11 +458,11 @@ Each side shows one tab of any open connection. The keys, the explorer, the tab 
 
 `Alt+P v` moves the focus to the other side. `Alt+P m`, or Move to the other side in the tab menu, moves the tab with the focus to the other side; a tab already there swaps places with it. A tab dragged from the tab row onto a side shows on that side. `Tab` and `Shift+Tab` step through the explorer, the panes of the left side, and the panes of the right side. Selecting a tab or a connection that the other side shows moves the focus to that side. A new tab opens on the side with the focus.
 
-The menu of a table in the explorer (`m` or a right-click) starts with Open, Open in new tab, and Open in split view. Open in split view shows the table on the other side and moves the focus there. Where the view is not split, it opens the split with the tab on screen on the left.
+The menu of a table in the explorer (`m` or a right-click) starts with Open, Open with editor, Open in new tab, and Open in split view. Open with editor opens the table as Open does, with the editor shown above the result. Open in split view shows the table on the other side and moves the focus there. Where the view is not split, it opens the split with the tab on screen on the left.
 
 `Alt+Shift+V` stacks the two sides one over the other, or puts them side by side again. A terminal too narrow for two sides side by side stacks them. A terminal too small for either shows only the side with the focus.
 
-Closing the tab or the connection of a side closes the split view, and the other side fills the view. The split view is not restored on the next connect.
+Closing the tab on the other side puts another open tab of the same connection there. Where no other tab is open, and when the connection of a side closes, the split view closes and the other side fills the view. The split view is not restored on the next connect.
 
 ## Notebooks
 
@@ -441,6 +496,8 @@ Panels depend on engine support and server permissions. MySQL load values need a
 
 The session list keeps the order the server returns. `s` sorts it by the next column: pid, state, time, user@app, statement, then the order of the server again. `S` reverses the sort, and a click on a column name sorts by that column, or reverses it on a second click. Time sorts the longest first. `i` hides the idle sessions, and the summary counts them. A session idle inside a transaction stays listed. The selection stays on its session through every refresh.
 
+`/` filters the sessions by pid, state, user, application and SQL, and Esc clears the filter. A long or multi-line statement of the selected session is shown in full under the list.
+
 Up and Down select a session. Enter replaces the current query text with the SQL of that session. `Alt+Enter` opens the SQL in a new query tab. Neither key runs the SQL. On a non-query tab, Enter also opens a query tab.
 
 `x` cancels the statement of the selected session. `Ctrl+D` terminates the session and its connection. Both ask for confirmation first. Left collapses the optional panels, and Right expands them.
@@ -453,9 +510,11 @@ MongoDB lists operations instead of SQL sessions. Both stop actions use `killOp`
 
 ## Palette operations
 
-`Ctrl+K` opens the command palette. Type to search, select a command, and press Enter. A command needs its target, such as a result to copy. The recent group lists the last five commands, kept in the history file across sessions.
+`Ctrl+K` opens the command palette, and `Ctrl+K` again closes it. Type to search, select a command, and press Enter. A command needs its target, such as a result to copy. The recent group lists the last five commands, kept in the history file across sessions.
 
-Palette-only operations are Reload the theme files, Settings, AI provider selection, AI agent selection, Ask AI: explain this query, Ask AI: optimize this query, and Ask AI: build a notebook. Config problems appears when the configuration has reports. None of these has a default key.
+Palette-only operations are Reload the theme files, Import a VS Code theme, Log, Settings, Open in $EDITOR, AI provider selection, AI agent selection, Ask AI: explain this query, Ask AI: optimize this query, and Ask AI: build a notebook. Config problems appears when the configuration has reports. None of these has a default key.
+
+Open in $EDITOR writes the editor text to a temporary `.sql` file and opens it in `$VISUAL`, or in `$EDITOR` when `$VISUAL` is not set. When the editor exits, the file text replaces the editor text.
 
 `Alt+O t` opens the theme picker. Moving the selection previews a theme. Enter saves the selection. Esc cancels. See [themes](themes.md).
 
@@ -465,17 +524,18 @@ Palette-only operations are Reload the theme files, Settings, AI provider select
 
 The Settings palette command opens the settings screen. No key opens it.
 
-The sections are on the left, and the rows of the selected section are on the right. Each change is written to the config file at once. The status bar shows `Saved`, or the reason a value was rejected.
+The search field and the sections are on the left, and the rows of the selected section are on the right. Each row shows its description beside its label. Each change is written to the config file at once. The status bar shows `Saved`, or the reason a value was rejected.
 
 | Section | Contents |
 | --- | --- |
-| AI | chat, chat source, provider pages, agent pages |
+| AI | AI chat, statement timeout, API providers, ACP agents |
 | Appearance | theme, icons, key hints, hide system schemas |
 | Keys | key preset, one page of keys per scope |
-| MCP | access level, server limits, connections page |
+| MCP | access level, server limits, connections page with the access of each connection |
 | Notebooks | notebook directories page |
+| Log | level filter, text filter, save to file, log entries |
 
-A row marked `›` opens its own page.
+A row marked `›` opens its own page. On the AI section, `Enter` or `→` on a provider or an agent shows its rows under it, with Use for AI chat, and for an agent, List models and Remove. `/` opens the search field. The search lists the matching rows of every section and page, with the section and page of each row. `Enter` on a result opens its page.
 
 | Key | Context | Action |
 | --- | --- | --- |
@@ -484,15 +544,21 @@ A row marked `›` opens its own page.
 | `Tab` | either pane | move to the other pane |
 | `Enter` `→` | a row marked `›` | open its page |
 | `←` `→` | a row with a list of values | change the value |
+| `Enter` | a row with more than four values, or a value longer than 12 characters | open the list of values; Enter or Space picks, a letter jumps, Esc closes |
 | `Enter` `Space` | an on/off row | toggle the value |
 | `Enter` | a text row | edit and save the value |
 | `Enter` | an action row | run the action |
 | `Esc` `←` | a page, a pane, the screen | go back one step |
 | `Ctrl+T` | an agent page | load the models of the agent |
+| `/` | the screen | search the settings |
 
 A key row takes a chord in config-file syntax, such as `ctrl+alt+f`. A comma separates alternative chords, a space separates the presses of a key sequence, and `none` removes the binding. The row opens empty, and an empty row restores the preset chord. A chord that no terminal can send is rejected. A chord bound to two actions in one scope is saved and reported.
 
 A change rewrites only the table of its row. Every line outside that table stays unchanged, including an `api_key`, which the screen never writes. A change applies at once. Providers are built in and cannot be removed.
+
+## Log
+
+The log lists the events of the session, the newest first: connects and disconnects, the start of each run, each statement with its time and row count or its error, failed page reads, row counts and catalog reads, and config problems. The log is in memory, holds the last 1000 entries, and has no passwords and no result rows. The Log palette command opens the Log page of the settings, with a level filter, a text filter, and Save to file. The page reads the log again every 2 seconds.
 
 ## Mouse controls
 
@@ -515,6 +581,7 @@ A change rewrites only the table of its row. Every line outside that table stays
 - Middle-click a tab or click its close mark to close the tab. The usual close confirmation applies.
 - Drag a tab along the tab row to move it. `Alt+Shift+Up` and `Alt+Shift+Down` move the active tab.
 - Drag a tab onto the panes to show it on one side of the split view. The side under the pointer is tinted. With the split view closed, the drop opens it, with the tab on the side it was dropped on. `Alt+P m` moves the active tab to the other side.
+- Above the grid, each sort, server filter and screen filter is a chip with `×`. Click a sort or server filter chip to remove it and run the read again. Click the screen filter chip to clear the screen filter.
 - In an ER diagram, click a box to focus it. Double-click it to open the table. The wheel scrolls the diagram, and `Shift` with the wheel pans it sideways.
 - Click a key hint, a button, or a menu entry to run its action. Release off a button to cancel.
 - A key press hides the hover highlight until the mouse moves.

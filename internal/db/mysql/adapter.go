@@ -202,16 +202,23 @@ func (session *mysqlSession) RunQuery(
 	// The driver exposes only row results. The final result here belongs to the last row-returning statement.
 	read, columns, readErr := readMysqlRows(rows, db.ReadOverscanRowLimit(rowLimit))
 	if readErr != nil {
+		_ = rows.Close()
 		session.RecordFailure(ctx, readErr)
 		return db.QueryResult{}, db.WrapDatabaseError(readErr)
 	}
 	for rows.NextResultSet() {
 		next, nextColumns, nextErr := readMysqlRows(rows, db.ReadOverscanRowLimit(rowLimit))
 		if nextErr != nil {
+			_ = rows.Close()
 			session.RecordFailure(ctx, nextErr)
 			return db.QueryResult{}, db.WrapDatabaseError(nextErr)
 		}
 		read, columns = next, nextColumns
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		session.RecordFailure(ctx, rowsErr)
+		return db.QueryResult{}, db.WrapDatabaseError(rowsErr)
 	}
 
 	writes := db.IsWriteCommand(command)
@@ -596,9 +603,9 @@ func (session *mysqlSession) OpenSibling(ctx context.Context, password string) (
 func readStreamColumns(
 	rows *sql.Rows,
 ) ([]db.ResultColumn, func(*sql.Rows) ([]any, error), error) {
-	columns, _, err := buildMysqlColumns(rows)
+	columns, binary, err := buildMysqlColumns(rows)
 	return columns, func(rows *sql.Rows) ([]any, error) {
-		return db.ScanRow(rows, len(columns))
+		return db.ScanRow(rows, len(columns), binary...)
 	}, err
 }
 

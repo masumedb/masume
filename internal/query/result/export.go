@@ -23,7 +23,21 @@ const (
 	ExportNDJSON  ExportFormat = "ndjson"
 	ExportXLSX    ExportFormat = "xlsx"
 	ExportParquet ExportFormat = "parquet"
+	// ExportMarkdown writes a Markdown table, and ExportInserts an INSERT statement per row.
+	ExportMarkdown ExportFormat = "markdown"
+	ExportInserts  ExportFormat = "inserts"
 )
+
+// ReadExtension returns the file name extension of the format.
+func (format ExportFormat) ReadExtension() string {
+	switch format {
+	case ExportMarkdown:
+		return "md"
+	case ExportInserts:
+		return "sql"
+	}
+	return string(format)
+}
 
 // ExportFormats lists the formats in the order the form steps through them.
 var ExportFormats = []ExportFormat{ExportCSV, ExportJSON, ExportNDJSON, ExportXLSX, ExportParquet}
@@ -344,8 +358,48 @@ func CreateExportWriter(format ExportFormat, csv CSVOptions) ExportWriter {
 		return &csvWriter{options: csv}
 	case ExportNDJSON:
 		return ndjsonWriter{}
+	case ExportMarkdown:
+		return markdownWriter{}
 	}
 	return &jsonWriter{}
+}
+
+// markdownWriter writes a Markdown table: the header and its rule, then a line per row.
+type markdownWriter struct{}
+
+func (markdownWriter) Begin(columns []query.ResultColumn) string {
+	return BuildMarkdown(columns, nil) + "\n"
+}
+
+func (markdownWriter) WriteRows(rows [][]any, columns []query.ResultColumn) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	lines := strings.Split(BuildMarkdown(columns, rows), "\n")
+	return strings.Join(lines[2:], "\n") + "\n"
+}
+
+func (markdownWriter) End() string { return "" }
+
+// insertWriter writes an INSERT statement per row into one table.
+type insertWriter struct {
+	table     query.QualifiedName
+	dialect   *query.Dialect
+	overrides bool
+}
+
+func (insertWriter) Begin([]query.ResultColumn) string { return "" }
+
+func (writer insertWriter) WriteRows(rows [][]any, columns []query.ResultColumn) string {
+	return BuildInsertScript(columns, rows, writer.table, writer.dialect, writer.overrides)
+}
+
+func (insertWriter) End() string { return "" }
+
+// CreateInsertWriter returns the writer of INSERT statements into a table. overrides carries
+// the clause of the dialect that writes a value into a column the server fills itself.
+func CreateInsertWriter(table query.QualifiedName, dialect *query.Dialect, overrides bool) ExportWriter {
+	return insertWriter{table: table, dialect: dialect, overrides: overrides}
 }
 
 // ExportProgressRows is the row interval between progress reports.
@@ -359,7 +413,7 @@ func BuildExportFilename(label string, format ExportFormat, stamp string) string
 	if safeLabel == "" {
 		safeLabel = "result"
 	}
-	return fmt.Sprintf("%s-%s.%s", safeLabel, stamp, format)
+	return fmt.Sprintf("%s-%s.%s", safeLabel, stamp, format.ReadExtension())
 }
 
 // renderSQLLiteral writes a value inside a script. A missing value is written as a null.

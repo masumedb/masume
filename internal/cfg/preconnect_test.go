@@ -1,6 +1,8 @@
 package cfg
 
 import (
+	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -36,5 +38,26 @@ func TestStartPreConnectCommandGivesUpWhenTheCommandLeaves(t *testing.T) {
 	}
 	if elapsed > 10*time.Second {
 		t.Errorf("the port was tried for %s after the command left", elapsed)
+	}
+}
+
+func TestStartPreConnectCommandFailsWhenPortIsAlreadyInUse(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	port := listener.Addr().(*net.TCPAddr).Port
+
+	handle, err := StartPreConnectCommand(Profile{
+		Name: "tunnel", Command: "sleep 30", Host: "127.0.0.1",
+		WaitForPort: port, CommandTimeout: 5 * time.Second,
+	})
+	if err == nil {
+		handle.Stop()
+		t.Fatal("StartPreConnectCommand succeeded when WaitForPort was already occupied")
+	}
+	if !strings.Contains(err.Error(), "already in use") {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

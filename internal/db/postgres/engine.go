@@ -59,6 +59,10 @@ var Dialect = &query.Dialect{
 	DropSchema: func(dialect *query.Dialect, schema string) string {
 		return "drop schema " + dialect.QuoteIdentifier(schema) + " restrict;"
 	},
+	CopyTable: func(_ *query.Dialect, source, copied string) string {
+		return "create table " + copied + " (like " + source + " including all);\n" +
+			"insert into " + copied + " select * from " + source + ";"
+	},
 	RenderList: func(dialect *query.Dialect, elements []query.ListElement) string {
 		return dialect.QuoteTextLiteral(buildArrayText(elements))
 	},
@@ -126,11 +130,27 @@ func buildCockroachDialect() *query.Dialect {
 	return &dialect
 }
 
+// RedshiftDialect is the PostgreSQL dialect with the table copy of Redshift, whose LIKE
+// clause takes only INCLUDING DEFAULTS.
+var RedshiftDialect = buildRedshiftDialect()
+
+func buildRedshiftDialect() *query.Dialect {
+	dialect := *Dialect
+	dialect.CopyTable = func(_ *query.Dialect, source, copied string) string {
+		return "create table " + copied + " (like " + source + " including defaults);\n" +
+			"insert into " + copied + " select * from " + source + ";"
+	}
+	return &dialect
+}
+
 // BuildSupport combines engine metadata with the PostgreSQL dialect and language.
 func BuildSupport(engine core.Engine) db.EngineSupport {
 	dialect := Dialect
-	if engine == core.EngineCockroach {
+	switch engine {
+	case core.EngineCockroach:
 		dialect = CockroachDialect
+	case core.EngineRedshift:
+		dialect = RedshiftDialect
 	}
 	return db.EngineSupport{
 		EngineInfo: core.ResolveEngineInfo(engine),

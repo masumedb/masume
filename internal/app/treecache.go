@@ -2,10 +2,12 @@ package app
 
 import (
 	"hash/fnv"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/masumedb/masume/internal/core"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/present"
 )
 
@@ -56,15 +58,26 @@ func (connection *Connection) joinRecentAges(now time.Time) string {
 	}
 	ages := make([]string, 0, len(connection.Marks.Recent))
 	for _, entry := range connection.Marks.Recent {
-		ages = append(ages, present.FormatAge(now.Sub(entry.VisitedAt)))
+		ages = append(ages, format.FormatAge(now.Sub(entry.VisitedAt)))
 	}
 	return strings.Join(ages, ",")
+}
+
+func (held treeFingerprint) matchesExceptAges(other treeFingerprint) bool {
+	held.recentAges, other.recentAges = "", ""
+	return held == other
 }
 
 // BuildTree returns cached tree rows and counts until the input fingerprint changes.
 func (connection *Connection) BuildTree(now time.Time) present.TreeResult {
 	held := connection.buildTreeFingerprint(now)
 	if connection.treeBuilt && connection.treeAt == held {
+		return connection.treeResult
+	}
+	if connection.treeBuilt && connection.treeAt.matchesExceptAges(held) {
+		connection.treeResult.Rows = refreshRecentAgeRows(
+			connection.treeResult.Rows, connection.Marks.Recent, now)
+		connection.treeAt = held
 		return connection.treeResult
 	}
 
@@ -80,6 +93,26 @@ func (connection *Connection) BuildTree(now time.Time) present.TreeResult {
 
 	connection.treeAt, connection.treeResult, connection.treeBuilt = held, result, true
 	return result
+}
+
+func refreshRecentAgeRows(
+	rows []present.TreeRow, recent []core.RecentSchema, now time.Time,
+) []present.TreeRow {
+	visited := make(map[string]time.Time, len(recent))
+	for _, entry := range recent {
+		visited["recent:"+entry.Schema] = entry.VisitedAt
+	}
+	updated := slices.Clone(rows)
+	for at := range updated {
+		if when, ok := visited[updated[at].ID]; ok {
+			if now.IsZero() {
+				updated[at].Detail = "schema"
+			} else {
+				updated[at].Detail = format.FormatAge(now.Sub(when))
+			}
+		}
+	}
+	return updated
 }
 
 // hashText adds one text to the hash.

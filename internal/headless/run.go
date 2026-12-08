@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
-
-	"github.com/charmbracelet/x/term"
 
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/core"
@@ -72,7 +69,7 @@ func refuseBinaryOutput(options Options) int {
 		options.report("--explain writes JSON plans; use --format json")
 		return CodeStatement
 	}
-	if file, isFile := options.Out.(*os.File); isFile && term.IsTerminal(file.Fd()) {
+	if options.OutIsTerminal {
 		options.report("%s output is binary; redirect it to a file, such as > result.%s",
 			options.Format, options.Format)
 		return CodeStatement
@@ -102,11 +99,12 @@ type Options struct {
 	Statement string
 	Format    Format
 	// Row limit. Zero uses the profile page size unless the statement has a limit.
-	RowLimit int
-	Params   map[string]any
-	Explain  bool
-	Out      io.Writer
-	Err      io.Writer
+	RowLimit      int
+	Params        map[string]any
+	Explain       bool
+	Out           io.Writer
+	OutIsTerminal bool
+	Err           io.Writer
 }
 
 // report writes one line to the error stream.
@@ -216,7 +214,7 @@ func runOneStatement(
 	}
 
 	if options.Explain {
-		return writePlan(ctx, session, held, options, sql)
+		return writePlan(ctx, session, held, options, sql, true)
 	}
 
 	bound, err := session.Composer().BindParameters(sql, options.Params)
@@ -307,6 +305,7 @@ func streamWholeRead(
 // writePlan writes the plan of the statement as JSON.
 func writePlan(
 	ctx context.Context, session db.Session, held language.Language, options Options, sql string,
+	allowAnalyze bool,
 ) int {
 	if !session.Capabilities().PlansStatement {
 		options.report("%s", db.DescribeError(db.NewUnsupportedError("plan a statement")))
@@ -325,8 +324,17 @@ func writePlan(
 	}
 
 	// Measuring a write would run it.
-	analyze := session.Capabilities().MeasuresPlan && held.ResolveWriteRisk(sql) == statement.RiskNone
-	plan, err := session.ExplainQuery(ctx, shown, analyze)
+	analyze := allowAnalyze && session.Capabilities().MeasuresPlan &&
+		held.ResolveWriteRisk(sql) == statement.RiskNone
+	var plan db.QueryPlan
+	if analyze {
+		_, err = db.RunGuardedRead(ctx, session, shown, func(guarded context.Context) (db.QueryResult, error) {
+			plan, err = session.ExplainQuery(guarded, shown, true)
+			return db.QueryResult{}, err
+		})
+	} else {
+		plan, err = session.ExplainQuery(ctx, shown, false)
+	}
 	if err != nil {
 		options.report("%s", db.DescribeError(err))
 		return CodeStatement

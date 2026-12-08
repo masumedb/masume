@@ -192,34 +192,29 @@ type QueryRunner interface {
 	ExecContext(ctx context.Context, sql string, params ...any) (sql.Result, error)
 }
 
-// resolveCatalogRunner uses the user connection during a transaction and the catalog pool
-// otherwise.
-func (session *Session) resolveCatalogRunner() (QueryRunner, error) {
-	if session.Transaction.ReadState() != db.TransactionNone {
-		return session.Connection, nil
-	}
-	side, err := session.Side.Read()
-	if err != nil {
-		return nil, err
-	}
-	return side, nil
-}
-
 // holdCatalogPool reserves the user connection for transactional catalog reads and returns
 // a release callback.
 func (session *Session) holdCatalogPool(
 	ctx context.Context,
 ) (QueryRunner, func(), error) {
-	runner, err := session.resolveCatalogRunner()
-	if err != nil {
-		return nil, nil, err
-	}
 	if session.Transaction.ReadState() == db.TransactionNone {
-		return runner, func() {}, nil
+		side, err := session.Side.Read()
+		if err != nil {
+			return nil, nil, err
+		}
+		return side, func() {}, nil
 	}
 	giveBack, waitErr := session.MainQueue.Take(ctx)
 	if waitErr != nil {
 		return nil, nil, waitErr
+	}
+	if session.Transaction.ReadState() == db.TransactionNone {
+		giveBack()
+		side, err := session.Side.Read()
+		if err != nil {
+			return nil, nil, err
+		}
+		return side, func() {}, nil
 	}
 	if session.Hooks.PrepareCatalogRead != nil {
 		if err := session.Hooks.PrepareCatalogRead(ctx); err != nil {
@@ -227,7 +222,7 @@ func (session *Session) holdCatalogPool(
 			return nil, nil, err
 		}
 	}
-	return runner, giveBack, nil
+	return session.Connection, giveBack, nil
 }
 
 // ReadNamedRows reads a catalog result as rows keyed by column name, and returns the order
@@ -324,9 +319,10 @@ func (session *Session) StreamQuery(
 			return batcher.CountRows(), batchErr
 		}
 	}
-	if rows.Err() != nil {
-		session.RecordFailure(ctx, rows.Err())
-		return batcher.CountRows(), session.wrapStatementError(rows.Err())
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		session.RecordFailure(ctx, rowsErr)
+		return batcher.CountRows(), session.wrapStatementError(rowsErr)
 	}
 	if batchErr := batcher.FlushRows(columns); batchErr != nil {
 		return batcher.CountRows(), batchErr
@@ -357,6 +353,7 @@ func (session *Session) runTransactionStatement(
 	}
 	defer session.MarkConnectionUsed()
 	if err := session.RunPlain(ctx, sql); err != nil {
+		session.RecordFailure(ctx, err)
 		return session.Hooks.WrapTransactionError(err)
 	}
 	session.Transaction.WriteState(state)
@@ -386,6 +383,9 @@ func (session *Session) ApplyChanges(ctx context.Context, changes []db.Change) e
 		return err
 	}
 	defer session.MarkConnectionUsed()
+	if session.Transaction.ReadState() == db.TransactionFailed {
+		return db.NewDatabaseError("the current transaction failed; roll it back before applying changes")
+	}
 	return db.ApplyChangesInTransaction(ctx, changes, db.ChangeApplication{
 		JoinsUserTransaction: session.Transaction.ReadState() == db.TransactionOpen,
 		Begin: func(ctx context.Context) error {
@@ -416,19 +416,28 @@ func (session *Session) ApplyChanges(ctx context.Context, changes []db.Change) e
 // Ping checks the catalog connection outside transactions. Transactional checks use the
 // user connection and skip busy connections.
 func (session *Session) Ping(ctx context.Context) error {
-	runner, err := session.resolveCatalogRunner()
-	if err != nil {
-		return err
-	}
 	if session.Transaction.ReadState() != db.TransactionNone {
 		giveBack, free := session.MainQueue.TryTake()
 		if !free {
 			return nil
 		}
-		defer giveBack()
+		if session.Transaction.ReadState() != db.TransactionNone {
+			defer giveBack()
+			if _, execErr := session.Connection.ExecContext(ctx, "select 1"); execErr != nil {
+				return db.WrapDatabaseError(execErr)
+			}
+			return nil
+		}
+		giveBack()
 	}
-	_, execErr := runner.ExecContext(ctx, "select 1")
-	return execErr
+	side, err := session.Side.Read()
+	if err != nil {
+		return db.WrapDatabaseError(err)
+	}
+	if _, execErr := side.ExecContext(ctx, "select 1"); execErr != nil {
+		return db.WrapDatabaseError(execErr)
+	}
+	return nil
 }
 
 // The user connection is one socket the driver takes no second caller on.
@@ -438,10 +447,13 @@ func (session *Session) Close() error {
 	if side, opened := session.Side.Find(); opened {
 		_ = side.Close()
 	}
-	if giveBack, waitErr := session.MainQueue.Take(ctx); waitErr == nil {
-		defer giveBack()
-	}
+	giveBack, waitErr := session.MainQueue.Take(ctx)
 	err := session.Connection.Close()
+	if waitErr == nil {
+		giveBack()
+	} else {
+		err = waitErr
+	}
 	_ = session.Pool.Close()
 	return err
 }

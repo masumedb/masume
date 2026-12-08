@@ -264,3 +264,42 @@ func TestReconnectSendsALaterCallToTheNewSession(t *testing.T) {
 		t.Error("a later call did not go to the new session")
 	}
 }
+
+// siblingSession opens another session of its server.
+type siblingSession struct {
+	stubSession
+}
+
+func (session *siblingSession) OpenSibling(context.Context, string) (Session, error) {
+	return &stubSession{profile: session.profile}, nil
+}
+
+func TestAReconnectingSessionOpensASiblingOnlyWhereItsSessionDoes(t *testing.T) {
+	plain := MakeReconnectable(&stubSession{profile: buildProfile(time.Second)}, &stubAdapter{}, "")
+	if _, opens := FindSiblingOpener(plain); opens {
+		t.Error("a session that opens no sibling was offered as an opener")
+	}
+	opening := MakeReconnectable(
+		&siblingSession{stubSession{profile: buildProfile(time.Second)}}, &stubAdapter{}, "")
+	if _, opens := FindSiblingOpener(opening); !opens {
+		t.Error("a session that opens a sibling was not offered as an opener")
+	}
+}
+
+type idleCheckingSession struct {
+	stubSession
+}
+
+func (session *idleCheckingSession) CheckIdleConnection(context.Context) error { return nil }
+
+func TestAReconnectingSessionChecksIdleOnlyWhereItsSessionDoes(t *testing.T) {
+	plain := MakeReconnectable(&stubSession{profile: buildProfile(time.Second)}, &stubAdapter{}, "")
+	if _, checks := FindIdleChecker(plain); checks {
+		t.Error("a session without idle checks was offered as an IdleChecker")
+	}
+	checking := MakeReconnectable(
+		&idleCheckingSession{stubSession{profile: buildProfile(time.Second)}}, &stubAdapter{}, "")
+	if _, checks := FindIdleChecker(checking); !checks {
+		t.Error("a session with idle checks was not offered as an IdleChecker")
+	}
+}

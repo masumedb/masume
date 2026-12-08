@@ -3,9 +3,11 @@ package mongo
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -61,10 +63,16 @@ func (session *mongoSession) ListSchemas(ctx context.Context) ([]string, error) 
 	return session.listDatabaseNames(ctx)
 }
 
+// ListDatabases returns the databases of the server.
+func (session *mongoSession) ListDatabases(ctx context.Context) ([]string, error) {
+	return session.listDatabaseNames(ctx)
+}
+
 // listDatabaseNames returns available databases, or only the connection database if listing is forbidden.
 func (session *mongoSession) listDatabaseNames(ctx context.Context) ([]string, error) {
 	names, err := session.client.ListDatabaseNames(ctx, bson.D{})
 	if err == nil {
+		names = addProfileDatabase(names, session.Descriptor.Profile.Database)
 		sort.Strings(names)
 		return names, nil
 	}
@@ -74,6 +82,16 @@ func (session *mongoSession) listDatabaseNames(ctx context.Context) ([]string, e
 		return nil, db.WrapDatabaseError(err)
 	}
 	return []string{session.Descriptor.DefaultSchema}, nil
+}
+
+// addProfileDatabase adds the profile database to the server list when the list does not
+// have it.
+func addProfileDatabase(names []string, profileDatabase string) []string {
+	database := strings.TrimSpace(profileDatabase)
+	if database == "" || slices.Contains(names, database) {
+		return names
+	}
+	return append(names, database)
 }
 
 // systemCollectionPrefix is the prefix for internal collections, including views, profiling data, and time-series buckets.
@@ -302,4 +320,40 @@ func (session *mongoSession) BuildObjectDDL(
 	context.Context, db.SchemaObject,
 ) ([]string, error) {
 	return []string{"// unsupported MongoDB object kind"}, nil
+}
+
+// countedCollections is how many collections the catalog counts the documents of. A
+// deployment with more than this returns its tree without the counts, because each one
+// is a call of its own.
+const countedCollections = 200
+
+// countWorkers is how many counts the catalog asks for at a time.
+const countWorkers = 8
+
+// countBatch returns the documents each collection holds, several at a time, so a tree
+// of many collections is not read one call after another.
+func (session *mongoSession) countBatch(ctx context.Context, tables []db.TableRef) {
+	if len(tables) > countedCollections {
+		return
+	}
+	places := make(chan int, len(tables))
+	for at := range tables {
+		places <- at
+	}
+	close(places)
+
+	var waiting sync.WaitGroup
+	for worker := 0; worker < countWorkers && worker < len(tables); worker++ {
+		waiting.Go(func() {
+			for at := range places {
+				counted, err := session.client.
+					Database(tables[at].Schema).Collection(tables[at].Name).
+					EstimatedDocumentCount(ctx)
+				if err == nil {
+					tables[at].EstimatedRows = counted
+				}
+			}
+		})
+	}
+	waiting.Wait()
 }

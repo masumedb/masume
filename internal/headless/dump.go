@@ -11,7 +11,7 @@ import (
 	"github.com/masumedb/masume/internal/db"
 	"github.com/masumedb/masume/internal/db/engines"
 	"github.com/masumedb/masume/internal/dump"
-	"github.com/masumedb/masume/internal/present"
+	"github.com/masumedb/masume/internal/format"
 )
 
 // `masume dump` writes a schema as SQL, and `masume restore` runs such a file back into a
@@ -170,11 +170,11 @@ func RunRestore(ctx context.Context, adapters engines.Adapters, options RestoreO
 	if err != nil {
 		options.report("statement %d failed: %s", report.Statements+1, db.DescribeError(err))
 		options.report("%s ran before it",
-			present.FormatCountOf(int64(report.Statements), "statement", "statements"))
+			format.FormatCountOf(int64(report.Statements), "statement", "statements"))
 		return CodeStatement
 	}
 	options.report("ran %s",
-		present.FormatCountOf(int64(report.Statements), "statement", "statements"))
+		format.FormatCountOf(int64(report.Statements), "statement", "statements"))
 	return CodeOK
 }
 

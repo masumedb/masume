@@ -1,6 +1,7 @@
 package cfg
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -206,4 +207,19 @@ func parseAiAgents(ai Table, problems []string) (map[string]AiAgentSettings, []s
 		agents[name] = settings
 	}
 	return agents, problems
+}
+
+// ListAgentNames returns the agent names in the order a list draws them.
+func (config AiConfig) ListAgentNames() []string {
+	names := make([]string, 0, len(config.Agents))
+	for name := range config.Agents {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// DescribeCommand returns the command of an agent as one line.
+func (settings AiAgentSettings) DescribeCommand() string {
+	return strings.TrimSpace(settings.Command + " " + strings.Join(settings.Args, " "))
 }

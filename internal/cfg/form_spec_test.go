@@ -571,3 +571,26 @@ func TestFindShownFieldsShowsTheMongoOptionsOnlyForMongo(t *testing.T) {
 		}
 	}
 }
+
+func TestParseConnectionURLPreservesTLSImpliedByScheme(t *testing.T) {
+	for _, raw := range []string{
+		"rediss://:pass@redis.example.com/0",
+		"mongodb+srv://user:pass@cluster.example.com/app",
+	} {
+		held, ok := cfg.ParseConnectionURL(raw)
+		if !ok {
+			t.Fatalf("ParseConnectionURL(%q) returned false", raw)
+		}
+		if held.SSLMode != string(core.SSLVerifyFull) {
+			t.Errorf("ParseConnectionURL(%q).SSLMode = %q, want %q", raw, held.SSLMode, core.SSLVerifyFull)
+		}
+		fields := cfg.ApplyConnectionURL(cfg.BuildFormFields(cfg.Profile{}, false, nil), held)
+		built, err := cfg.BuildProfileFromFields(fields, cfg.Profile{}, false)
+		if err != nil {
+			t.Fatalf("BuildProfileFromFields(%q) failed: %v", raw, err)
+		}
+		if built.SSLMode != core.SSLVerifyFull {
+			t.Errorf("built profile for %q has SSLMode %q, want %q", raw, built.SSLMode, core.SSLVerifyFull)
+		}
+	}
+}

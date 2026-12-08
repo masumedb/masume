@@ -90,6 +90,36 @@ func TestBuildObjectActionsDropsTruncateWhereTheServerCannot(t *testing.T) {
 	}
 }
 
+func TestBuildObjectActionsOffersTheTableCopyWhereTheServerCopiesATable(t *testing.T) {
+	node := present.TreeNode{Kind: present.NodeTable, Table: db.TableRef{
+		Name: "orders", Kind: db.RelationTable,
+	}}
+	offers := func(node present.TreeNode, capabilities core.Capabilities) bool {
+		for _, action := range app.BuildObjectActions(node, capabilities) {
+			if action.ID == app.ObjectCopyTable {
+				return true
+			}
+		}
+		return false
+	}
+	for _, copies := range []bool{false, true} {
+		if offered := offers(node, core.Capabilities{WritesDDL: true, CopiesTable: copies}); offered != copies {
+			t.Errorf("a server that copies a table %v offers the copy: %v", copies, offered)
+		}
+	}
+	view := present.TreeNode{Kind: present.NodeTable, Table: db.TableRef{Name: "totals", Kind: db.RelationView}}
+	if offers(view, core.Capabilities{WritesDDL: true, CopiesTable: true}) {
+		t.Error("a view offers the table copy")
+	}
+}
+
+func TestBuildTableCopyPromptFillsInTheNameOfTheCopy(t *testing.T) {
+	prompt := app.BuildTableCopyPrompt(db.TableRef{Schema: "shop", Name: "orders", Kind: db.RelationTable})
+	if prompt.Name != "orders_copy" || prompt.Title != "duplicate orders" || !strings.Contains(prompt.Hint, "shop") {
+		t.Errorf("the prompt is %+v", prompt)
+	}
+}
+
 func TestBuildObjectTitleNamesTheNode(t *testing.T) {
 	for _, held := range []struct {
 		node present.TreeNode

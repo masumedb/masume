@@ -196,12 +196,23 @@ func ReadCommandWord(sql string, flavour SyntaxFlavour) string {
 	return ReadOpeningWord(ReadCodeTokens(sql, flavour))
 }
 
-// SelectsIntoTarget detects a top-level INTO in a SELECT statement.
+// SelectsIntoTarget detects a SELECT ... INTO statement, including WITH ... SELECT INTO
+// and parenthesized (SELECT ... INTO).
 func SelectsIntoTarget(tokens []CodeToken) bool {
-	if ReadOpeningWord(tokens) != "select" {
+	opening := ""
+	for _, token := range tokens {
+		if IsWordKind(token.Kind) {
+			opening = token.Text
+			break
+		}
+		if token.Text != "(" {
+			return false
+		}
+	}
+	if opening != "select" && opening != "with" {
 		return false
 	}
-	return len(FindKeywordsIn(tokens, []string{"into"})) > 0
+	return len(FindKeywordsAnywhere(tokens, []string{"into"})) > 0
 }
 
 // ReadIdentifier returns the name of a token, without the quotes.

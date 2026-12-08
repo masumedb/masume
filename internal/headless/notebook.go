@@ -11,6 +11,7 @@ import (
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/db"
 	"github.com/masumedb/masume/internal/db/engines"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/notebook"
 	"github.com/masumedb/masume/internal/present"
 	"github.com/masumedb/masume/internal/query"
@@ -89,7 +90,7 @@ func RunNotebook(
 	answers := map[string]cellAnswer{}
 	held := CodeOK
 
-	transaction := options.Notebook.Run.RunsInOneTransaction() &&
+	transaction := !options.Explain && options.Notebook.Run.RunsInOneTransaction() &&
 		session.Capabilities().HasTransactions
 	if transaction {
 		if err := session.BeginTransaction(ctx); err != nil {
@@ -116,6 +117,10 @@ func RunNotebook(
 
 	if transaction {
 		held = closeNotebookTransaction(ctx, session, options, held)
+	}
+	if held == CodeOK && report.writeErr != nil {
+		options.report("cannot write the result: %v", report.writeErr)
+		return CodeStatement
 	}
 	return held
 }
@@ -179,7 +184,7 @@ func refuseNotebookWrites(options NotebookOptions) int {
 	}
 	options.report("%s a confirmation, and a headless run cannot ask; "+
 		"pass --allow-writes to run them",
-		present.FormatCountOf(int64(writes), "write cell needs", "write cells need"))
+		format.FormatCountOf(int64(writes), "write cell needs", "write cells need"))
 	return CodeStatement
 }
 
@@ -263,7 +268,7 @@ func runNotebookCell(
 	if options.Explain {
 		report.openCell(cell, at)
 		for _, sql := range statements {
-			if code := writePlan(ctx, session, spoken, options.Options, sql); code != CodeOK {
+			if code := writePlan(ctx, session, spoken, options.Options, sql, false); code != CodeOK {
 				return code
 			}
 		}
@@ -373,6 +378,7 @@ type notebookReport struct {
 	// True while the whole notebook is written as one Markdown document.
 	markdown  bool
 	wroteHead bool
+	writeErr  error
 }
 
 // newNotebookReport opens the report of one run.
@@ -443,6 +449,16 @@ func (report *notebookReport) writeChart(cell notebook.Cell, answers map[string]
 		report.write("```\n" + present.BuildSparkline(collectChartValues(rows)) + "\n```\n")
 		return
 	}
+	if spec.Shape == notebook.ChartPie {
+		pieces, problem := present.BuildChartSlices(rows, present.ChartSliceLimit)
+		if problem != "" {
+			report.write("_" + problem + "_")
+			return
+		}
+		report.write("```\n" + strings.Join(
+			present.BuildChartShareBars(pieces, reportLabelWidth, reportBarWidth), "\n") + "\n```\n")
+		return
+	}
 	report.write("```\n" + strings.Join(
 		present.BuildChartBars(rows, reportLabelWidth, reportBarWidth), "\n") + "\n```\n")
 }
@@ -476,7 +492,7 @@ func (report *notebookReport) writeAnswer(sql string, answered cellAnswer) error
 			SQL: strings.TrimSpace(sql), Columns: answered.Columns,
 			Rows: answered.Rows, Note: answered.Change,
 		}}), "\n"))
-		return nil
+		return report.writeErr
 	}
 	if answered.Change != "" {
 		report.options.report("%s", answered.Change)
@@ -501,10 +517,16 @@ func (report *notebookReport) reportCell(
 	}
 	_, _ = fmt.Fprintf(report.options.Err, "%-5s cell %-3d %-28s %6s rows %8s\n",
 		state, at+1, present.TruncateText(name, 28), strconv.Itoa(rows),
-		present.FormatDuration(took))
+		format.FormatDuration(took))
 }
 
 // write writes one block of the Markdown report, and the blank line after it.
+// Any write error is recorded on report.writeErr and suppresses further writes.
 func (report *notebookReport) write(text string) {
-	_, _ = fmt.Fprintf(report.options.Out, "%s\n\n", strings.TrimRight(text, "\n"))
+	if report.writeErr != nil {
+		return
+	}
+	if _, err := fmt.Fprintf(report.options.Out, "%s\n\n", strings.TrimRight(text, "\n")); err != nil {
+		report.writeErr = err
+	}
 }

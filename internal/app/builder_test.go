@@ -20,7 +20,7 @@ func buildBuilderDialect() *query.Dialect {
 
 // addTable puts a table with its columns into the builder.
 func addTable(builder *Builder, name string, columns []string, keys ...query.ForeignKey) int {
-	at := builder.AddTable(db.TableRef{Schema: "shop", Name: name})
+	at, _ := builder.AddTable(db.TableRef{Schema: "shop", Name: name})
 	detail := db.TableDetail{ForeignKeys: keys}
 	for _, column := range columns {
 		detail.Columns = append(detail.Columns, db.ColumnDetail{Name: column})

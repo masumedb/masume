@@ -2,6 +2,7 @@
 package tunnel
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +53,13 @@ type Handle struct {
 	server string
 	config *ssh.ClientConfig
 
+	// redialMu serializes SSH reconnects while guard remains free for Stop and forwards.
+	redialMu sync.Mutex
+	// closeAgent closes the last SSH agent socket opened during authentication.
+	closeAgent func()
+	ctx        context.Context
+	cancel     context.CancelFunc
+
 	// The mutex guards the client, which a dropped SSH session replaces, and the open
 	// forwards.
 	guard  sync.Mutex
@@ -98,19 +106,28 @@ func (handle *Handle) Stop() {
 	}
 	handle.guard.Unlock()
 
+	if handle.cancel != nil {
+		handle.cancel()
+	}
 	if handle.listener != nil {
 		_ = handle.listener.Close()
 	}
 	if client != nil {
 		_ = client.Close()
 	}
+	if handle.closeAgent != nil {
+		handle.closeAgent()
+	}
 	handle.forwarding.Wait()
+	if handle.closeAgent != nil {
+		handle.closeAgent()
+	}
 }
 
 // Open dials the SSH server and starts a local forward to host:port. The SSH server
 // resolves that address.
 func Open(settings Settings, host string, port int) (*Handle, error) {
-	config, err := buildClientConfig(settings)
+	config, closeAgent, err := buildClientConfig(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -122,17 +139,25 @@ func Open(settings Settings, host string, port int) (*Handle, error) {
 	server := net.JoinHostPort(settings.Host, strconv.Itoa(serverPort))
 	client, err := ssh.Dial("tcp", server, config)
 	if err != nil {
+		if closeAgent != nil {
+			closeAgent()
+		}
 		return nil, fmt.Errorf("the ssh tunnel to %s failed: %w", server, err)
 	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		_ = client.Close()
+		if closeAgent != nil {
+			closeAgent()
+		}
 		return nil, fmt.Errorf("the ssh tunnel found no local port: %w", err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	handle := &Handle{
 		client: client, listener: listener, server: server, config: config,
+		closeAgent: closeAgent, ctx: ctx, cancel: cancel,
 		target:   net.JoinHostPort(host, strconv.Itoa(port)),
 		forwards: map[net.Conn]struct{}{}, ended: make(chan struct{}),
 	}
@@ -149,26 +174,69 @@ func (handle *Handle) readClient() (*ssh.Client, <-chan struct{}) {
 	return handle.client, handle.ended
 }
 
+// dialSSHContext dials an SSH server while honoring ctx cancellation for both TCP dial
+// and the SSH handshake.
+func dialSSHContext(ctx context.Context, addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := config.Timeout
+	if timeout <= 0 {
+		timeout = dialTimeout
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	raw, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	stopClose := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stopClose()
+	_ = raw.SetDeadline(time.Now().Add(timeout))
+	conn, chans, reqs, err := ssh.NewClientConn(raw, addr, config)
+	if err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	_ = raw.SetDeadline(time.Time{})
+	return ssh.NewClient(conn, chans, reqs), nil
+}
+
 // redial replaces the failed SSH client with a new one, and returns it with the channel
 // that closes when its connection ends. A client that another forward replaced already is
 // returned as it is.
 func (handle *Handle) redial(failed *ssh.Client) (*ssh.Client, <-chan struct{}, error) {
+	handle.redialMu.Lock()
+	defer handle.redialMu.Unlock()
+
 	handle.guard.Lock()
-	defer handle.guard.Unlock()
 	if handle.stopped {
+		handle.guard.Unlock()
 		return nil, nil, errors.New("the ssh tunnel is closed")
 	}
 	if handle.client != failed {
-		return handle.client, handle.ended, nil
+		client, ended := handle.client, handle.ended
+		handle.guard.Unlock()
+		return client, ended, nil
 	}
+	handle.guard.Unlock()
+
 	_ = failed.Close()
-	client, err := ssh.Dial("tcp", handle.server, handle.config)
+	client, err := dialSSHContext(handle.ctx, handle.server, handle.config)
 	if err != nil {
 		return nil, nil, fmt.Errorf("the ssh tunnel to %s failed: %w", handle.server, err)
 	}
-	handle.client, handle.ended = client, make(chan struct{})
-	go handle.watchClient(client, handle.ended)
-	return client, handle.ended, nil
+
+	handle.guard.Lock()
+	if handle.stopped {
+		handle.guard.Unlock()
+		_ = client.Close()
+		return nil, nil, errors.New("the ssh tunnel is closed")
+	}
+	ended := make(chan struct{})
+	handle.client, handle.ended = client, ended
+	handle.guard.Unlock()
+	go handle.watchClient(client, ended)
+	return client, ended, nil
 }
 
 // watchClient sends keepalive requests until the client closes, and closes a client whose
@@ -313,47 +381,56 @@ func dialThrough(
 	}
 }
 
-// buildClientConfig returns the SSH client config: auth methods and host key check.
-func buildClientConfig(settings Settings) (*ssh.ClientConfig, error) {
+// buildClientConfig returns the SSH client config: auth methods and host key check, along
+// with an optional closer for any SSH agent socket opened during authentication.
+func buildClientConfig(settings Settings) (*ssh.ClientConfig, func(), error) {
 	user := settings.User
 	if user == "" {
-		return nil, errors.New("the ssh tunnel needs ssh_user")
+		return nil, nil, errors.New("the ssh tunnel needs ssh_user")
 	}
-	methods, err := buildAuthMethods(settings)
+	methods, closeAgent, err := buildAuthMethods(settings)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(methods) == 0 {
-		return nil, errors.New(
+		if closeAgent != nil {
+			closeAgent()
+		}
+		return nil, nil, errors.New(
 			"the ssh tunnel found no login: set ssh_key or ssh_password_env, " +
 				"or start an ssh agent")
 	}
 	check, err := buildHostKeyCheck(settings.KnownHosts)
 	if err != nil {
-		return nil, err
+		if closeAgent != nil {
+			closeAgent()
+		}
+		return nil, nil, err
 	}
 	return &ssh.ClientConfig{
 		User: user, Auth: methods, HostKeyCallback: check, Timeout: dialTimeout,
-	}, nil
+	}, closeAgent, nil
 }
 
 // buildAuthMethods returns the auth methods in order: key, password, agent.
-func buildAuthMethods(settings Settings) ([]ssh.AuthMethod, error) {
+func buildAuthMethods(settings Settings) ([]ssh.AuthMethod, func(), error) {
 	methods := []ssh.AuthMethod{}
 	if settings.KeyPath != "" {
 		signer, err := readPrivateKey(settings.KeyPath, settings.KeyPassphrase)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		methods = append(methods, ssh.PublicKeys(signer))
 	}
 	if settings.Password != "" {
 		methods = append(methods, ssh.Password(settings.Password))
 	}
-	if signers, found := readAgentSigners(); found {
+	var closeAgent func()
+	if signers, closer, found := readAgentSigners(); found {
 		methods = append(methods, ssh.PublicKeysCallback(signers))
+		closeAgent = closer
 	}
-	return methods, nil
+	return methods, closeAgent, nil
 }
 
 // readPrivateKey returns the signer of the private key path.
@@ -383,19 +460,50 @@ func readPrivateKey(path, passphrase string) (ssh.Signer, error) {
 	return nil, fmt.Errorf("the ssh key %s is unusable: %w", path, err)
 }
 
-// readAgentSigners returns the signers of the ssh agent.
-func readAgentSigners() (func() ([]ssh.Signer, error), bool) {
+// readAgentSigners returns the signers of the ssh agent and a closer for the last agent
+// socket opened. Each authentication attempt replaces and closes any prior socket.
+func readAgentSigners() (func() ([]ssh.Signer, error), func(), bool) {
 	address, found := resolveAgentAddress()
 	if !found {
-		return nil, false
+		return nil, nil, false
+	}
+	var guard sync.Mutex
+	var open io.Closer
+	var closed bool
+	closeOpen := func() {
+		guard.Lock()
+		closed = true
+		held := open
+		open = nil
+		guard.Unlock()
+		if held != nil {
+			_ = held.Close()
+		}
 	}
 	return func() ([]ssh.Signer, error) {
 		connection, err := dialAgent(address)
 		if err != nil {
 			return nil, err
 		}
-		return agent.NewClient(connection).Signers()
-	}, true
+		signers, err := agent.NewClient(connection).Signers()
+		if err != nil {
+			_ = connection.Close()
+			return nil, err
+		}
+		guard.Lock()
+		if closed {
+			guard.Unlock()
+			_ = connection.Close()
+			return nil, errors.New("the ssh tunnel is closed")
+		}
+		previous := open
+		open = connection
+		guard.Unlock()
+		if previous != nil {
+			_ = previous.Close()
+		}
+		return signers, nil
+	}, closeOpen, true
 }
 
 // buildHostKeyCheck returns the known hosts callback.

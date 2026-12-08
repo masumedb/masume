@@ -74,6 +74,10 @@ var Dialect = &query.Dialect{
 			dialect.BuildQualifiedName(
 				query.QualifiedName{Schema: target.Schema, Name: renamed}) + ";"
 	},
+	CopyTable: func(_ *query.Dialect, source, copied string) string {
+		return "create table " + copied + " as " + source + ";\n" +
+			"insert into " + copied + " select * from " + source + ";"
+	},
 	// A ClickHouse schema is a database, so a drop removes the database.
 	// A ClickHouse array is written as `[…]`, and each element as a literal of its own.
 	RenderList: func(dialect *query.Dialect, elements []query.ListElement) string {

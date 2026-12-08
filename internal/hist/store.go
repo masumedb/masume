@@ -4,8 +4,10 @@ package hist
 import (
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +48,11 @@ type SavedTabState struct {
 	PaneHeight int `json:"paneHeight,omitempty"`
 	// The tables and the joins of a query builder tab.
 	Builder *SavedBuilder `json:"builder,omitempty"`
+	// The text of the SQL file of a query tab at the last read or write.
+	FileText string `json:"fileText,omitempty"`
+	// True while the editor of a query tab or a table tab is shown. Nil is the default of the
+	// kind of the tab.
+	EditorShown *bool `json:"editorShown,omitempty"`
 }
 
 // SavedTab is a stored query buffer, table reference, or object reference. Table and object tabs use generated statements.
@@ -219,12 +226,26 @@ const schema = `
   );
 `
 
+// buildSqliteFileURI builds a percent-escaped SQLite file: URI so paths containing
+// `?`, `#`, or `%` are not misinterpreted by SQLite's URI parser.
+func buildSqliteFileURI(path string) string {
+	name := filepath.ToSlash(path)
+	if drive := filepath.VolumeName(path); len(drive) == 2 && drive[1] == ':' {
+		name = "/" + name
+	}
+	escaped := (&url.URL{Path: name}).EscapedPath()
+	if strings.HasPrefix(name, "/") {
+		return "file://" + escaped
+	}
+	return "file:" + escaped
+}
+
 // Open opens or creates the history file and restricts file access to the owner.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	file, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	file, err := sql.Open("sqlite", buildSqliteFileURI(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -377,6 +398,13 @@ type savedTabPayload struct {
 	PaneHeight int `json:"paneHeight,omitempty"`
 	// The tables and the joins of a query builder tab.
 	Builder *SavedBuilder `json:"builder,omitempty"`
+	// The text of the SQL file of a query tab at the last read or write.
+	FileText string `json:"fileText,omitempty"`
+	// True while the editor of a query tab or a table tab is shown.
+	EditorShown *bool `json:"editorShown,omitempty"`
+	// Notebook focused cell index and folded cell IDs.
+	Cell   int      `json:"cell,omitempty"`
+	Folded []string `json:"folded,omitempty"`
 }
 
 // SaveWorkspace replaces stored tabs in one transaction. Saves are serialized, and older numbered snapshots are skipped.
@@ -386,11 +414,8 @@ func (store *Store) SaveWorkspace(profileName string, workspace SavedWorkspace) 
 	}
 	store.workspaceGuard.Lock()
 	defer store.workspaceGuard.Unlock()
-	if workspace.Change != 0 {
-		if workspace.Change <= store.workspaceChange[profileName] {
-			return nil
-		}
-		store.workspaceChange[profileName] = workspace.Change
+	if workspace.Change != 0 && workspace.Change <= store.workspaceChange[profileName] {
+		return nil
 	}
 
 	transaction, err := store.file.Begin()
@@ -410,6 +435,8 @@ func (store *Store) SaveWorkspace(profileName string, workspace SavedWorkspace) 
 			Version: tabStateVersion, Caret: tab.State.Caret,
 			Sort: tab.State.Sort, Filter: tab.State.Filter,
 			PaneHeight: tab.State.PaneHeight, Builder: tab.State.Builder,
+			FileText: tab.State.FileText, EditorShown: tab.State.EditorShown,
+			Cell: tab.State.Cell, Folded: tab.State.Folded,
 		})
 		if marshalErr != nil {
 			return marshalErr
@@ -430,7 +457,13 @@ func (store *Store) SaveWorkspace(profileName string, workspace SavedWorkspace) 
 			return err
 		}
 	}
-	return transaction.Commit()
+	if err := transaction.Commit(); err != nil {
+		return err
+	}
+	if workspace.Change != 0 {
+		store.workspaceChange[profileName] = workspace.Change
+	}
+	return nil
 }
 
 // ForgetProfileState deletes the tabs, the object tree, the favourites and the visited
@@ -551,7 +584,8 @@ func readSavedTabState(payload string) SavedTabState {
 	caret := max(read.Caret, 0)
 	return SavedTabState{
 		Caret: caret, Sort: read.Sort, Filter: read.Filter,
-		PaneHeight: read.PaneHeight, Builder: read.Builder,
+		PaneHeight: read.PaneHeight, Builder: read.Builder, FileText: read.FileText,
+		EditorShown: read.EditorShown, Cell: max(read.Cell, 0), Folded: read.Folded,
 	}
 }
 

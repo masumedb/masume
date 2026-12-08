@@ -109,13 +109,11 @@ func (session *mongoSession) CancelBackend(
 // CancelRunningQuery stops every operation of the run session and of the open transaction.
 func (session *mongoSession) CancelRunningQuery(ctx context.Context) (bool, error) {
 	ids := bson.A{}
-	for _, held := range []*mongo.Session{session.runs, session.transaction.readOpened()} {
-		if held == nil {
-			continue
-		}
-		if id, err := held.ID().LookupErr("id"); err == nil {
-			ids = append(ids, id)
-		}
+	if session.hasRunsID {
+		ids = append(ids, session.runsID)
+	}
+	if txID, ok := session.transaction.readOpenedID(); ok {
+		ids = append(ids, txID)
 	}
 	if len(ids) == 0 {
 		return false, nil

@@ -379,6 +379,12 @@ type CatalogReader interface {
 	) ([]SequenceValue, error)
 }
 
+// TableCascadeReader reads triggers and referencing foreign keys for one table.
+type TableCascadeReader interface {
+	ListTableTriggers(ctx context.Context, table TableRef) ([]SchemaObject, error)
+	ListTableReferrers(ctx context.Context, table TableRef) ([]Relationship, error)
+}
+
 // QueryRunner runs what the user wrote and reads the answer back, a page or a batch at a
 // time.
 type QueryRunner interface {

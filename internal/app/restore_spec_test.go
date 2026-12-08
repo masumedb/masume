@@ -208,3 +208,58 @@ func TestRestoreTabsReadsTheCompareTabAgain(t *testing.T) {
 		t.Error("the restored compare tab is not read again")
 	}
 }
+
+func TestRestoreTabsKeepsTheFileOfAQueryTab(t *testing.T) {
+	written := openConnection(t)
+	tab := app.NewQueryTab(1, "select 2")
+	tab.BindFile("/tmp/report.sql", "select 1")
+	written.Tabs = []*app.Tab{tab}
+	snapshot := written.BuildWorkspaceSnapshot()
+
+	read := openConnection(t)
+	read.RestoreTabs(snapshot, buildPreview)
+	restored := read.Tabs[0]
+	if restored.File != "/tmp/report.sql" || restored.FileText != "select 1" || !restored.HasUnsavedFile() {
+		t.Errorf("the restored tab is bound to %q with the file text %q", restored.File, restored.FileText)
+	}
+	if restored.Label() != "report.sql" {
+		t.Errorf("the restored tab is labelled %q", restored.Label())
+	}
+}
+
+func TestRestoreTabsLaysTheEditorStateBackOn(t *testing.T) {
+	written := openConnection(t)
+	hiddenQuery := app.NewQueryTab(1, "select 1")
+	hiddenQuery.ToggleEditor()
+	shownTable := app.NewTableTab(2, db.TableRef{Schema: "public", Name: "orders"}, "select * from orders")
+	shownTable.ToggleEditor()
+	written.Tabs = []*app.Tab{
+		hiddenQuery, shownTable,
+		app.NewQueryTab(3, "select 3"),
+		app.NewTableTab(4, db.TableRef{Schema: "public", Name: "lines"}, "select * from lines"),
+	}
+	snapshot := written.BuildWorkspaceSnapshot()
+
+	read := openConnection(t)
+	read.RestoreTabs(snapshot, buildPreview)
+
+	for at, wanted := range []bool{false, true, true, false} {
+		if read.Tabs[at].EditorVisible() != wanted {
+			t.Errorf("tab %d shows the editor: %v, wanted %v", at, read.Tabs[at].EditorVisible(), wanted)
+		}
+	}
+	if snapshot.Tabs[2].State.EditorShown != nil || snapshot.Tabs[3].State.EditorShown != nil {
+		t.Errorf("a tab with the editor of its kind stored %+v", snapshot.Tabs[2:])
+	}
+}
+
+func TestASnapshotChangesWithTheEditorState(t *testing.T) {
+	connection := openConnection(t)
+	before := connection.DescribeTabs()
+
+	connection.Tabs[0].ToggleEditor()
+
+	if connection.DescribeTabs() == before {
+		t.Errorf("the signature of the tabs did not change with the editor")
+	}
+}

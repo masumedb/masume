@@ -24,10 +24,164 @@ func (err ConfigFileError) Error() string { return err.Reason }
 // maxHeaderDepth is the maximum number of parts in a `[a.b.c]` header.
 const maxHeaderDepth = 8
 
+// stripLineComment removes a trailing `# ...` comment outside quotes.
+func stripLineComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote == '"' && ch == '\\' && i+1 < len(line) {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+// splitTomlPath splits a TOML dotted header path respecting quoted segments.
+func splitTomlPath(inner string) ([]string, bool) {
+	parts := []string{}
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i >= len(inner) {
+			return nil, false
+		}
+		var name string
+		if inner[i] == '"' || inner[i] == '\'' {
+			quote := inner[i]
+			i++
+			var sb strings.Builder
+			closed := false
+			for i < len(inner) {
+				if quote == '"' && inner[i] == '\\' && i+1 < len(inner) {
+					i++
+					sb.WriteByte(inner[i])
+					i++
+					continue
+				}
+				if inner[i] == quote {
+					i++
+					closed = true
+					break
+				}
+				sb.WriteByte(inner[i])
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			name = sb.String()
+		} else {
+			start := i
+			for i < len(inner) && inner[i] != '.' && inner[i] != ' ' && inner[i] != '\t' {
+				i++
+			}
+			name = inner[start:i]
+		}
+		if name == "" {
+			return nil, false
+		}
+		parts = append(parts, name)
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t') {
+			i++
+		}
+		if i < len(inner) {
+			if inner[i] != '.' {
+				return nil, false
+			}
+			i++
+			if i >= len(inner) {
+				return nil, false
+			}
+		}
+	}
+	return parts, len(parts) > 0
+}
+
+// findTomlValueEnd returns the last line index belonging to the assignment starting at lines[start],
+// skipping continuation lines of multiline strings (""" / ”') and multiline arrays ([...]).
+func findTomlValueEnd(lines []string, start, end int) int {
+	_, rhs, hasEq := strings.Cut(lines[start], "=")
+	if !hasEq {
+		return start
+	}
+	rhs = strings.TrimSpace(rhs)
+	// Multiline basic or literal string.
+	for _, delim := range []string{`"""`, `'''`} {
+		if strings.HasPrefix(rhs, delim) {
+			rest := rhs[len(delim):]
+			if strings.Contains(rest, delim) {
+				return start
+			}
+			for at := start + 1; at < end; at++ {
+				if strings.Contains(lines[at], delim) {
+					return at
+				}
+			}
+			return end - 1
+		}
+	}
+	// Multiline array.
+	if strings.HasPrefix(rhs, "[") {
+		depth := countBracketDelta(rhs)
+		for at := start + 1; depth > 0 && at < end; at++ {
+			depth += countBracketDelta(lines[at])
+			if depth <= 0 {
+				return at
+			}
+		}
+	}
+	return start
+}
+
+func countBracketDelta(line string) int {
+	delta := 0
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote == '"' && ch == '\\' && i+1 < len(line) {
+			i++
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '#':
+			return delta
+		case '[':
+			delta++
+		case ']':
+			delta--
+		}
+	}
+	return delta
+}
+
 // readHeaderPath returns the key path of a `[table]` header line, and false for any other
 // line.
 func readHeaderPath(line string) ([]string, bool) {
-	trimmed := strings.TrimSpace(line)
+	trimmed := strings.TrimSpace(stripLineComment(line))
 	if !strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "[[") ||
 		!strings.HasSuffix(trimmed, "]") {
 		return nil, false
@@ -37,16 +191,8 @@ func readHeaderPath(line string) ([]string, bool) {
 		return nil, false
 	}
 
-	parts := []string{}
-	for part := range strings.SplitSeq(inner, ".") {
-		name := strings.TrimSpace(part)
-		name = strings.Trim(name, `"`)
-		if name == "" {
-			return nil, false
-		}
-		parts = append(parts, name)
-	}
-	if len(parts) > maxHeaderDepth {
+	parts, ok := splitTomlPath(inner)
+	if !ok || len(parts) > maxHeaderDepth {
 		return nil, false
 	}
 	return parts, true
@@ -164,6 +310,8 @@ func buildProfileKeys(profile Profile) ([]string, map[string]any, map[string]boo
 		"sslkey":                 profile.SSLKey,
 		"group":                  profile.Group,
 		"description":            profile.Description,
+		"color":                  profile.Color,
+		"icon":                   profile.Icon,
 		"ai_instructions":        profile.AiInstructions,
 		"ssh_host":               profile.SSHHost,
 		"ssh_user":               profile.SSHUser,
@@ -206,7 +354,7 @@ func buildProfileKeys(profile Profile) ([]string, map[string]any, map[string]boo
 		"password", "password_env", "password_command", "secret", "secret_ref",
 		"env", "mode", "sslmode", "sslrootcert", "sslcert", "sslkey",
 		"direct_connection", "srv", "auth_source", "replica_set", "options",
-		"confirm_writes", "group", "description", "ai_instructions",
+		"confirm_writes", "group", "description", "color", "icon", "ai_instructions",
 		"ssh_host", "ssh_port", "ssh_user", "ssh_key", "ssh_key_passphrase_env",
 		"ssh_password_env", "ssh_known_hosts",
 	}
@@ -320,7 +468,8 @@ func writeProfileBlock(text string, profile Profile) (string, error) {
 	}
 
 	// Unmanaged keys and non-assignment lines remain unchanged.
-	for _, line := range lines[start+1 : end] {
+	for at := start + 1; at < end; at++ {
+		line := lines[at]
 		key, isAssignment := readAssignmentKey(line)
 		if !isAssignment {
 			kept = append(kept, line)
@@ -331,6 +480,8 @@ func writeProfileBlock(text string, profile Profile) (string, error) {
 			kept = append(kept, line)
 			continue
 		}
+		// Skip any continuation lines of a multiline TOML value being replaced or removed.
+		at = findTomlValueEnd(lines, at, end)
 		// Cleared managed keys are removed.
 		if _, holdsValue := values[key]; !holdsValue {
 			continue
@@ -517,9 +668,11 @@ func SaveTheme(name, path string) error {
 	end := findWrittenEnd(lines, findBlockEnd(lines, start+1), start+1)
 	kept := []string{}
 	replaced := false
-	for _, line := range lines[start+1 : end] {
+	for at := start + 1; at < end; at++ {
+		line := lines[at]
 		key, isAssignment := readAssignmentKey(line)
 		if isAssignment && key == "theme" {
+			at = findTomlValueEnd(lines, at, end)
 			kept = append(kept, written)
 			replaced = true
 			continue
@@ -533,7 +686,11 @@ func SaveTheme(name, path string) error {
 	rebuilt := append([]string{}, lines[:start+1]...)
 	rebuilt = append(rebuilt, kept...)
 	rebuilt = append(rebuilt, lines[end:]...)
-	return writeConfigText(path, strings.Join(rebuilt, "\n"))
+	updated := strings.Join(rebuilt, "\n")
+	if _, err := DecodeDocument(updated); err != nil {
+		return err
+	}
+	return writeConfigText(path, updated)
 }
 
 // TableUpdate is the settings of one table of the config file. Order is the keys in the
@@ -606,13 +763,15 @@ func writeTableBlock(text string, update TableUpdate) (string, error) {
 
 	end := findWrittenEnd(lines, findBlockEnd(lines, start+1), start+1)
 	kept := []string{}
-	for _, line := range lines[start+1 : end] {
+	for at := start + 1; at < end; at++ {
+		line := lines[at]
 		key, isAssignment := readAssignmentKey(line)
 		// Comments, blank lines and keys outside the update stay unchanged.
 		if !isAssignment || !managed[key] {
 			kept = append(kept, line)
 			continue
 		}
+		at = findTomlValueEnd(lines, at, end)
 		// A managed key with no value is removed, and a repeated one keeps one copy.
 		if !pending[key] {
 			continue

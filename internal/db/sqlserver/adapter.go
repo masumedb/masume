@@ -112,6 +112,7 @@ func (session *sqlserverSession) RunQuery(
 	// The last result set of the batch is the one the pane shows.
 	read, columns, readErr := readLastResultSet(answered, db.ReadOverscanRowLimit(rowLimit))
 	if readErr != nil {
+		_ = answered.Close()
 		session.RecordFailure(ctx, readErr)
 		return db.QueryResult{}, db.WrapDatabaseMessage(describeFailure(readErr), readErr)
 	}
@@ -204,6 +205,7 @@ func (session *sqlserverSession) ExplainQuery(
 
 	read, columns, readErr := readLastResultSet(rows, -1)
 	if readErr != nil {
+		_ = rows.Close()
 		session.readServerTransaction(ctx)
 		return db.QueryPlan{}, db.WrapDatabaseMessage(describeFailure(readErr), readErr)
 	}

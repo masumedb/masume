@@ -1,7 +1,6 @@
 package core
 
 import (
-	"fmt"
 	"strings"
 	"time"
 )
@@ -56,5 +55,5 @@ func BuildFavouriteID(favourite Favourite) string {
 	if favourite.Kind == FavouriteSchema {
 		return "favourite:schema:" + favourite.Schema
 	}
-	return fmt.Sprintf("favourite:table:%s.%s", favourite.Schema, favourite.Name)
+	return "favourite:table:" + favourite.Schema + "." + favourite.Name
 }

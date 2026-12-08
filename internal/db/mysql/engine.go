@@ -55,6 +55,10 @@ var Dialect = &query.Dialect{
 		return fmt.Sprintf("drop %s %s;", ReadRoutineKind(identity),
 			dialect.BuildQualifiedName(query.QualifiedName{Schema: schema, Name: name}))
 	},
+	CopyTable: func(_ *query.Dialect, source, copied string) string {
+		return "create table " + copied + " like " + source + ";\n" +
+			"insert into " + copied + " select * from " + source + ";"
+	},
 }
 
 // Support is everything known about a MySQL server before a connection exists.

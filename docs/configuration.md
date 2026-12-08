@@ -71,7 +71,7 @@ mode     = "write"
 | `host` | required | The connection form default is `127.0.0.1`. A path or `socket` means a unix socket; see [Unix socket](#unix-socket). Ignored for SQLite |
 | `port` | per engine | Server port |
 | `other_hosts` | | PostgreSQL and MongoDB families. More servers as `host:port`, such as `["db2:5432"]`. PostgreSQL tries them in order after `host`. MongoDB takes every host as a seed. Not allowed with `ssh_host` or `srv` |
-| `database` | required, except on MySQL-protocol engines and Turso | Database name, SQLite file path, or Redis database number |
+| `database` | required, except on MySQL-protocol engines and Turso | Database name, SQLite file path, or Redis database number. The connection opens this database; see [switching databases](usage.md#switching-databases) |
 | `user` | required on the PostgreSQL, MySQL and SQL Server families and ClickHouse | Database user. Ignored for SQLite. Optional for Redis, MongoDB, Amazon DocumentDB, Cassandra, ScyllaDB and Turso |
 | `auth` | `secret` if `secret` is set; otherwise `command` if `password_command` is set; otherwise `password` | Password source: `prompt`, `keyring`, `command`, `secret` or `password`. See [Passwords](#passwords) |
 | `password_env` | | Environment variable with the password. Used when `auth` is `password` |
@@ -110,6 +110,8 @@ mode     = "write"
 | `mcp` | the `[mcp]` level | MCP access limit for the profile: `off`, `read-only`, `read-write` or `full`. The global limit and the profile `mode` still apply. See [mcp.md](mcp.md) |
 | `group` | | Group in the connection picker. `/` separates levels, for example `work/shop` |
 | `description` | | Free text, shown in the picker after the target |
+| `color` | | Connection colour: a theme colour name such as `accent_alt`, `info` or `warning`, or `#rrggbb`. The profile name and icon are drawn in it in the picker and the title bar |
+| `icon` | | One character such as `🛒`, or an icon name from `[ui.icon_glyphs]` such as `table`. Drawn before the profile name in the picker, the title bar and the connection card |
 | `ai_instructions` | | Database context sent to the AI model with each chat request on this connection |
 
 A profile with a missing required key is skipped and reported. The other profiles still load.
@@ -357,7 +359,7 @@ If an `auth = "keyring"` profile has no stored password, the dialog opens with t
 
 Passwords from the command line or from detection stay in memory at first. Saving the temporary profile can store the password in the keyring, even with `auth = "prompt"` selected. Without a keyring, the saved profile uses `auth = "prompt"` and stores no password.
 
-Removing a saved connection with `d` also removes its keyring entry.
+Removing a saved connection with `d` also removes its keyring entry. A copy made with `c` gets its own keyring entry when it is saved, with the password of the copied profile. The entry of the copied profile does not change.
 
 Without a keyring, the TUI hides the checkbox and prompts when needed. Headless commands cannot prompt.
 
@@ -636,7 +638,7 @@ copy-menu = "alt+y"
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `preset` | string | `default` | Base key set. `default` is the only preset |
+| `preset` | `default` or `modern` | `default` | Base key set. See [Presets](keys.md#presets) |
 
 Each table under `[keys]` is a scope. An entry binds an action to one chord or to a list of chords. An empty list removes the binding. Actions not listed keep the preset bindings.
 
@@ -693,7 +695,7 @@ Without a configured address, Anthropic uses `https://api.anthropic.com/v1`, Ope
 
 Unknown provider tables are reported and ignored. See [ai.md](ai.md) for provider data and credential sources.
 
-The [settings screen](usage.md#settings) writes `[ai]` and the table of the provider or agent it saves. It never writes `api_key`, so an existing key in the file stays. Its other pages write `[ui]`, `[keys]`, `[mcp]` and `[notebooks]`.
+The [settings screen](usage.md#settings) writes `[ai]` and the table of the provider or agent it saves. It never writes `api_key`, so an existing key in the file stays. Its other pages write `[ui]`, `[keys]`, `[mcp]`, `[notebooks]`, and the `mcp` key of a profile.
 
 ### AI agents
 

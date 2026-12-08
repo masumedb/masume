@@ -132,7 +132,7 @@ func TestChatCompletionsReportsAnErrorOfTheStream(t *testing.T) {
 	_, err := RunChat(context.Background(), model, buildTestRequest(),
 		cfg.DefaultMaxToolSteps, RunHooks{
 			StartTextBlock: func() {}, AppendText: func(string) {},
-			StartToolStep: func(string) {}, FinishToolStep: func() {},
+			StartToolStep: func(string, string) {}, FinishToolStep: func(string) {},
 			CallTool: func(context.Context, string, map[string]any) string { return "{}" },
 			LogEvent: func(string) {},
 		})

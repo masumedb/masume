@@ -84,6 +84,9 @@ type Dialect struct {
 	// one unset writes the standard form.
 	AddColumn   func(dialect *Dialect, table QualifiedName) string
 	RenameTable func(dialect *Dialect, table QualifiedName, renamed string) string
+	// CopyTable writes the statements that create a table with the columns and the rows of
+	// another. A dialect that leaves it unset copies no table.
+	CopyTable func(dialect *Dialect, source, copied string) string
 	// RenderBool writes a boolean as a literal this server reads back. A dialect that
 	// leaves it unset writes `true` and `false`.
 	RenderBool func(held bool) string
@@ -238,6 +241,15 @@ func (dialect *Dialect) BuildRenameTable(target QualifiedName, renamed string) s
 		return dialect.RenameTable(dialect, target, renamed)
 	}
 	return "alter table " + dialect.BuildQualifiedName(target) + "\n  rename to " + renamed + ";"
+}
+
+// BuildCopyTable writes the statements that create the copied table with the columns and the
+// rows of the source, and an empty string where the dialect copies no table.
+func (dialect *Dialect) BuildCopyTable(source, copied QualifiedName) string {
+	if dialect.CopyTable == nil {
+		return ""
+	}
+	return dialect.CopyTable(dialect, dialect.BuildQualifiedName(source), dialect.BuildQualifiedName(copied))
 }
 
 // BuildRenderedBool writes a boolean as a literal this server reads back.

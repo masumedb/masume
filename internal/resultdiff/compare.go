@@ -61,15 +61,23 @@ func (diff Diff) Count(change Change) int {
 // both sides share, and by whole rows where there is none, or where a key value repeats.
 func Compare(before, after Side) Diff {
 	diff := Diff{}
+	beforeCounts := map[string]int{}
+	for _, name := range before.Columns {
+		beforeCounts[name]++
+	}
+	afterCounts := map[string]int{}
 	for _, name := range after.Columns {
-		if slices.Contains(before.Columns, name) {
+		afterCounts[name]++
+		if afterCounts[name] <= beforeCounts[name] {
 			diff.Columns = append(diff.Columns, name)
 		} else {
 			diff.AddedColumns = append(diff.AddedColumns, name)
 		}
 	}
+	seenBefore := map[string]int{}
 	for _, name := range before.Columns {
-		if !slices.Contains(after.Columns, name) {
+		seenBefore[name]++
+		if seenBefore[name] > afterCounts[name] {
 			diff.RemovedColumns = append(diff.RemovedColumns, name)
 		}
 	}
@@ -87,18 +95,44 @@ func Compare(before, after Side) Diff {
 	return diff
 }
 
-// project returns the rows as text, with the cells of these columns in this order.
-func project(side Side, columns []string) [][]string {
-	positions := make([]int, len(columns))
-	for at, name := range columns {
-		positions[at] = slices.Index(side.Columns, name)
+type projectedCell struct {
+	text   string
+	isNull bool
+}
+
+func displayRow(row []projectedCell) []string {
+	out := make([]string, len(row))
+	for at, cell := range row {
+		out[at] = cell.text
 	}
-	rows := make([][]string, len(side.Rows))
+	return out
+}
+
+// project returns the rows as projected cells, mapping duplicate column names by occurrence order.
+func project(side Side, columns []string) [][]projectedCell {
+	positions := make([]int, len(columns))
+	nextSearch := map[string]int{}
+	for at, name := range columns {
+		start := nextSearch[name]
+		pos := -1
+		for idx := start; idx < len(side.Columns); idx++ {
+			if side.Columns[idx] == name {
+				pos = idx
+				nextSearch[name] = idx + 1
+				break
+			}
+		}
+		positions[at] = pos
+	}
+	rows := make([][]projectedCell, len(side.Rows))
 	for at, row := range side.Rows {
-		cells := make([]string, len(columns))
+		cells := make([]projectedCell, len(columns))
 		for column, position := range positions {
 			if position >= 0 && position < len(row) {
-				cells[column] = core.FormatCell(row[position], "")
+				cells[column] = projectedCell{
+					text:   core.FormatCell(row[position], ""),
+					isNull: row[position] == nil,
+				}
 			}
 		}
 		rows[at] = cells
@@ -128,17 +162,21 @@ func keyPositions(key, columns []string) []int {
 	return positions
 }
 
-func joinCells(cells []string, positions []int) string {
+func joinCells(cells []projectedCell, positions []int) string {
 	parts := make([]string, len(positions))
 	for at, position := range positions {
-		parts[at] = cells[position]
+		if cells[position].isNull {
+			parts[at] = "\x00"
+		} else {
+			parts[at] = "\x01" + cells[position].text
+		}
 	}
 	return strings.Join(parts, "\x1f")
 }
 
 // compareByKey matches rows by key. It returns false where a key value repeats on one side.
-func compareByKey(from, to [][]string, key []int) (Diff, bool) {
-	before := map[string][]string{}
+func compareByKey(from, to [][]projectedCell, key []int) (Diff, bool) {
+	before := map[string][]projectedCell{}
 	for _, row := range from {
 		id := joinCells(row, key)
 		if _, held := before[id]; held {
@@ -156,7 +194,7 @@ func compareByKey(from, to [][]string, key []int) (Diff, bool) {
 		seen[id] = true
 		old, held := before[id]
 		if !held {
-			diff.Rows = append(diff.Rows, Row{Change: ChangeAdded, After: row})
+			diff.Rows = append(diff.Rows, Row{Change: ChangeAdded, After: displayRow(row)})
 			continue
 		}
 		changed := make([]bool, len(row))
@@ -169,18 +207,18 @@ func compareByKey(from, to [][]string, key []int) (Diff, bool) {
 			diff.Same++
 			continue
 		}
-		diff.Rows = append(diff.Rows, Row{Change: ChangeAltered, Before: old, After: row, Changed: changed})
+		diff.Rows = append(diff.Rows, Row{Change: ChangeAltered, Before: displayRow(old), After: displayRow(row), Changed: changed})
 	}
 	for _, row := range from {
 		if !seen[joinCells(row, key)] {
-			diff.Rows = append(diff.Rows, Row{Change: ChangeRemoved, Before: row})
+			diff.Rows = append(diff.Rows, Row{Change: ChangeRemoved, Before: displayRow(row)})
 		}
 	}
 	return diff, true
 }
 
 // compareWholeRows matches equal rows, one for one, so a repeated row counts each time.
-func compareWholeRows(from, to [][]string, width int) Diff {
+func compareWholeRows(from, to [][]projectedCell, width int) Diff {
 	all := make([]int, width)
 	for at := range all {
 		all[at] = at
@@ -197,13 +235,13 @@ func compareWholeRows(from, to [][]string, width int) Diff {
 			diff.Same++
 			continue
 		}
-		diff.Rows = append(diff.Rows, Row{Change: ChangeAdded, After: row})
+		diff.Rows = append(diff.Rows, Row{Change: ChangeAdded, After: displayRow(row)})
 	}
 	for _, row := range from {
 		id := joinCells(row, all)
 		if left[id] > 0 {
 			left[id]--
-			diff.Rows = append(diff.Rows, Row{Change: ChangeRemoved, Before: row})
+			diff.Rows = append(diff.Rows, Row{Change: ChangeRemoved, Before: displayRow(row)})
 		}
 	}
 	return diff

@@ -145,6 +145,7 @@ func buildRunner(
 	held := &plannedWrite{}
 	runner := agent.StatementRunner{
 		RowLimit: deps.Config.RowLimit,
+		Timeout:  deps.Config.Timeout,
 		AskToRun: func(
 			ctx context.Context, purpose agent.RunPurpose,
 			risk statement.WriteRisk, statements []string,
@@ -248,10 +249,13 @@ func askAgentToRun(
 		return agent.RunPermission{Refusal: refusal}, writeplan.UndoPlan{}
 	}
 
-	plan, measured := buildAgentWritePlan(ctx, profile, connection, risk, statements)
+	plan, measured := buildAgentWritePlan(ctx, deps, profile, connection, risk, statements)
 	// A trigger of the relation runs statements this client cannot read. The write is
 	// asked about as a routine is.
 	risk = writeplan.RaiseRiskForRoutine(risk, plan)
+	if refusal := FindAccessRefusal(access, risk); refusal != "" {
+		return agent.RunPermission{Refusal: refusal}, writeplan.UndoPlan{}
+	}
 	allowed := agent.RunPermission{}
 	if !db.NeedsConfirmation(profile.ConfirmWrites, risk) {
 		return allowed, plan.Undo
@@ -312,8 +316,15 @@ func measureForAgent(
 ) (agent.MeasuredWrite, bool) {
 	statements := connection.Session.Language().SplitStatements(sql)
 	risk := language.ResolveBatchRisk(statements, connection.Session.Language())
-	plan, measured := buildAgentWritePlan(ctx, profile, connection, risk, statements)
+	access := ResolveProfileAccess(deps.Config, profile)
+	if FindAccessRefusal(access, risk) != "" {
+		return agent.MeasuredWrite{}, false
+	}
+	plan, measured := buildAgentWritePlan(ctx, deps, profile, connection, risk, statements)
 	if !measured {
+		return agent.MeasuredWrite{}, false
+	}
+	if FindAccessRefusal(access, writeplan.RaiseRiskForRoutine(risk, plan)) != "" {
 		return agent.MeasuredWrite{}, false
 	}
 
@@ -347,12 +358,17 @@ func describeMeasuredPlan(plan writeplan.Plan) agent.MeasuredWrite {
 
 // buildAgentWritePlan measures one write for confirmation and undo capture.
 func buildAgentWritePlan(
-	ctx context.Context, profile cfg.Profile, connection *Connection,
+	ctx context.Context, deps ToolDeps, profile cfg.Profile, connection *Connection,
 	risk statement.WriteRisk, statements []string,
 ) (writeplan.Plan, bool) {
 	if !writeplan.Measures(profile, connection.Session.Capabilities(),
 		risk, len(statements)) {
 		return writeplan.Plan{}, false
+	}
+	if deps.Config.Timeout > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, deps.Config.Timeout)
+		defer stop()
 	}
 	return writeplan.Build(ctx, connection.Session, writeplan.Request{
 		SQL: statements[0], Tables: connection.Tables(), Mode: profile.WritePlan,

@@ -37,6 +37,7 @@ type ReconnectingSession struct {
 	inner *heldSession
 	// True while a reconnect runs, so two failures start only one.
 	reconnecting bool
+	closed       bool
 }
 
 // MakeReconnectable wraps sessions with keepalive enabled. Other sessions remain unchanged.
@@ -98,9 +99,19 @@ type SiblingOpener interface {
 	OpenSibling(ctx context.Context, password string) (Session, error)
 }
 
-// FindSiblingOpener searches the session and its wrappers for a SiblingOpener.
+// FindSiblingOpener searches the session and its wrappers for a SiblingOpener. A reconnecting
+// session opens a sibling only where the session it holds does.
 func FindSiblingOpener(session Session) (SiblingOpener, bool) {
 	for session != nil {
+		if reconnecting, is := session.(*ReconnectingSession); is {
+			held, done := reconnecting.hold()
+			_, opens := FindSiblingOpener(held)
+			done()
+			if !opens {
+				return nil, false
+			}
+			return reconnecting, true
+		}
 		if opener, opens := session.(SiblingOpener); opens {
 			return opener, true
 		}
@@ -129,9 +140,19 @@ type IdleChecker interface {
 	CheckIdleConnection(ctx context.Context) error
 }
 
-// FindIdleChecker searches the session and its wrappers for an IdleChecker.
+// FindIdleChecker searches the session and its wrappers for an IdleChecker. A reconnecting
+// session implements IdleChecker only where its current session does.
 func FindIdleChecker(session Session) (IdleChecker, bool) {
 	for session != nil {
+		if reconnecting, reopens := session.(*ReconnectingSession); reopens {
+			held, done := reconnecting.hold()
+			_, checks := FindIdleChecker(held)
+			done()
+			if !checks {
+				return nil, false
+			}
+			return reconnecting, true
+		}
 		if checker, checks := session.(IdleChecker); checks {
 			return checker, true
 		}
@@ -178,6 +199,10 @@ func (session *ReconnectingSession) leave(held *heldSession) {
 // Reconnect opens a replacement connection. After success, the old session closes when its final active call returns.
 func (session *ReconnectingSession) Reconnect(ctx context.Context) ReconnectOutcome {
 	session.guard.Lock()
+	if session.closed {
+		session.guard.Unlock()
+		return ReconnectOutcome{Problem: "the connection is closed"}
+	}
 	if session.reconnecting {
 		session.guard.Unlock()
 		return ReconnectOutcome{Problem: "already reconnecting"}
@@ -200,6 +225,11 @@ func (session *ReconnectingSession) Reconnect(ctx context.Context) ReconnectOutc
 			problem += "; the password source failed: " + DescribeError(resolveErr)
 		}
 		return ReconnectOutcome{TransactionLost: lost, Problem: problem}
+	}
+	if session.closed {
+		session.guard.Unlock()
+		_ = fresh.Close()
+		return ReconnectOutcome{TransactionLost: lost, Problem: "the connection is closed"}
 	}
 	session.inner = &heldSession{session: fresh}
 	old.retired = true
@@ -295,6 +325,28 @@ func (session *ReconnectingSession) ListRelationships(
 ) ([]Relationship, error) {
 	held, done := session.hold()
 	defer done()
+	return held.ListRelationships(ctx)
+}
+
+func (session *ReconnectingSession) ListTableTriggers(
+	ctx context.Context, table TableRef,
+) ([]SchemaObject, error) {
+	held, done := session.hold()
+	defer done()
+	if scoped, ok := held.(TableCascadeReader); ok {
+		return scoped.ListTableTriggers(ctx, table)
+	}
+	return held.ListSchemaObjects(ctx)
+}
+
+func (session *ReconnectingSession) ListTableReferrers(
+	ctx context.Context, table TableRef,
+) ([]Relationship, error) {
+	held, done := session.hold()
+	defer done()
+	if scoped, ok := held.(TableCascadeReader); ok {
+		return scoped.ListTableReferrers(ctx, table)
+	}
 	return held.ListRelationships(ctx)
 }
 
@@ -466,7 +518,18 @@ func (session *ReconnectingSession) Ping(ctx context.Context) error {
 }
 
 func (session *ReconnectingSession) Close() error {
-	held, done := session.hold()
-	defer done()
-	return held.Close()
+	session.guard.Lock()
+	if session.closed {
+		session.guard.Unlock()
+		return nil
+	}
+	session.closed = true
+	old := session.inner
+	old.retired = true
+	closing := old.calls == 0
+	session.guard.Unlock()
+	if closing {
+		return old.session.Close()
+	}
+	return nil
 }

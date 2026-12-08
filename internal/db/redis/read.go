@@ -164,7 +164,7 @@ func buildValueCommand(key, keyType, written string) (stagedCommand, error) {
 		return stagedCommand{}, core.NewEditError(fmt.Sprintf(
 			"a %s is edited through its own commands, not as one value", keyType))
 	}
-	return stagedCommand{name: "SET", args: []string{key, written}, description: "set " + key}, nil
+	return stagedCommand{name: "SET", args: []string{key, written, "KEEPTTL"}, description: "set " + key}, nil
 }
 
 func buildTTLCommand(key, written string, cleared bool) (stagedCommand, error) {

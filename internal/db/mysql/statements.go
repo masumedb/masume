@@ -140,6 +140,38 @@ func buildMysqlTriggersSQL(database string) (string, []any) {
 `, params
 }
 
+const listMysqlTableTriggersSQL = `
+  select trigger_schema     as ` + "`schema`" + `,
+         trigger_name       as name,
+         event_object_table as detail,
+         lower(event_manipulation) as events
+    from information_schema.triggers
+   where event_object_schema = ?
+     and event_object_table  = ?
+   order by trigger_name
+`
+
+const listMysqlTableReferrersSQL = `
+  select k.constraint_name as name,
+         k.table_schema    as ` + "`schema`" + `,
+         k.table_name      as ` + "`table`" + `,
+         group_concat(k.column_name order by k.ordinal_position) as columns,
+         k.referenced_table_schema as target_schema,
+         k.referenced_table_name   as target_table,
+         group_concat(k.referenced_column_name order by k.ordinal_position) as target_columns,
+         min(r.delete_rule) as delete_rule
+    from information_schema.key_column_usage k
+    join information_schema.referential_constraints r
+      on r.constraint_schema = k.constraint_schema
+     and r.constraint_name   = k.constraint_name
+     and r.table_name        = k.table_name
+   where k.referenced_table_schema = ?
+     and k.referenced_table_name   = ?
+   group by k.table_schema, k.table_name, k.constraint_name,
+            k.referenced_table_schema, k.referenced_table_name
+   order by k.table_schema, k.table_name, k.constraint_name
+`
+
 const listMysqlIndexesSQL = `
   select index_name as name,
          max(non_unique) as non_unique,

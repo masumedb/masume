@@ -18,6 +18,8 @@ Opening a notebook runs no cell. Every cell is marked `not run` until a run key 
 
 A notebook tab has two panes. The cell list takes the place of the query tab editor, with the result pane below it. Each row shows the cell state, number, kind, name, and last result. An open cell shows its text under its row.
 
+`Ctrl+O` on the cell list shows or hides the outline beside the list: one row per cell with its state mark, number and title. The outline needs a pane at least 60 columns wide.
+
 Up and Down move between cells. `Enter` puts the caret in the focused cell. `Esc` returns to the list. Inside a cell every editor key works, including completion, formatting, comments, find and replace, and local checks.
 
 The result pane shows the result of the focused cell. It has the views, sort, filters, and row editing of a query tab. Sort and filters are kept per cell. `o` folds one cell. `O` folds every cell.
@@ -51,7 +53,7 @@ limit = 100
 paid = true
 ```
 
-A chart cell draws the result of another cell. It has no text of its own. A negative value is drawn down from the zero line.
+A chart cell draws the result of another cell. It has no text of its own. A negative value is drawn down from the zero line. A pie chart is not drawn when a value is below zero; the cell shows the reason. Past seven rows, the last slice of a pie covers the rest.
 
 To draw one, run the statement cell first, then add a cell with `b` and choose `chart`. The form starts with the cell above as the source. The label is the first non-number column of its result, and the value is the first number column. Up and Down move between rows. Left and Right change the value of a row. `Ctrl+S` applies the form, and `Esc` closes it. `Enter` on a chart cell opens the same form again.
 
@@ -60,7 +62,7 @@ To draw one, run the statement cell first, then add a cell with `b` and choose `
 | source cell | Every statement cell of the notebook |
 | label column | Source result columns, or the row number |
 | value column | Source result columns |
-| shape | `bar` draws one bar per row. `line` draws every value in one row of blocks |
+| shape | `bar` draws one bar per row. `line` draws every value in one row of blocks. `pie` draws one share bar per row with its percentage |
 | order | Result order, or by value, highest first |
 | rows | Every row, or the first 5, 10, 20 or 50 |
 
@@ -147,6 +149,8 @@ update revenue_daily set revenue = 0
 ## Reports
 
 `Alt+O r` writes a report of the notebook. It includes the prose, every statement, the rows each cell returned, and every chart as a block of text. The path is the notebook path with a Markdown extension, or a path typed into the field. A masked column stays masked. Files are created with mode `0600`.
+
+`Alt+O h` writes the notebook as one HTML file: the prose, every statement, the rows as tables and every chart as SVG, in the colours of the theme. `Alt+O j` writes it as JSON: every cell with its number, id, kind, source and outcome, the rows of each result, and the settings and rows of each chart. `Alt+O c` writes the rows of the focused cell as CSV. The ending of the typed path is the format.
 
 `Ctrl+S` exports the result of the focused cell as CSV, and `Ctrl+G` as JSON.
 

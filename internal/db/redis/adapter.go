@@ -2,7 +2,9 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"regexp"
@@ -73,11 +75,12 @@ func (session *redisSession) send(ctx context.Context, command RedisCommand) (an
 	return session.client.Do(ctx, args...).Result()
 }
 
-// scanKeys returns every key the server holds, up to the cap, narrowed by a pattern.
+// scanKeys returns unique keys the server holds, up to the cap, narrowed by a pattern.
 func (session *redisSession) scanKeys(
 	ctx context.Context, pattern string, wanted int,
 ) ([]string, error) {
 	keys := []string{}
+	seen := map[string]struct{}{}
 	cursor := uint64(0)
 
 	for {
@@ -85,10 +88,51 @@ func (session *redisSession) scanKeys(
 		if err != nil {
 			return nil, err
 		}
-		keys = append(keys, found...)
+		for _, key := range found {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			keys = append(keys, key)
+		}
 		cursor = next
-		if cursor == 0 || len(keys) >= wanted {
+		if cursor == 0 || (wanted > 0 && len(keys) >= wanted) {
 			break
+		}
+	}
+	return keys, nil
+}
+
+// scanPrefixKeys returns unique keys matching either the exact top-level key `prefix`
+// (for keys without a `:` separator) or `prefix:*`.
+func (session *redisSession) scanPrefixKeys(
+	ctx context.Context, prefix string, wanted int,
+) ([]string, error) {
+	keys := []string{}
+	if prefix != "" {
+		exists, err := session.client.Exists(ctx, prefix).Result()
+		if err != nil {
+			return nil, err
+		}
+		if exists > 0 {
+			keys = append(keys, prefix)
+		}
+	}
+	scanned, err := session.scanKeys(ctx, BuildMatchPattern(prefix), wanted)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	for _, key := range keys {
+		seen[key] = struct{}{}
+	}
+	for _, key := range scanned {
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		if MatchesPrefix(key, prefix) {
+			seen[key] = struct{}{}
+			keys = append(keys, key)
 		}
 	}
 	return keys, nil
@@ -133,13 +177,23 @@ func (session *redisSession) readKeyValue(
 	return FormatRedisValue(value)
 }
 
-// readKeyRow returns one key as a row: its type, its time to live, and its value.
-func (session *redisSession) readKeyRow(ctx context.Context, key string) []any {
+// readKeyRowChecked returns one key as a row, propagating context cancellation and
+// transport errors instead of masking them as unreadable cells.
+func (session *redisSession) readKeyRowChecked(ctx context.Context, key string) ([]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	keyType, typeErr := session.client.Type(ctx, key).Result()
 	if typeErr != nil {
-		return []any{key, unreadableCell, unreadableCell, unreadableCell}
+		if ctx.Err() != nil || isTransportError(typeErr) {
+			return nil, typeErr
+		}
+		return []any{key, unreadableCell, unreadableCell, unreadableCell}, nil
 	}
 	ttl, ttlErr := session.client.TTL(ctx, key).Result()
+	if ttlErr != nil && (ctx.Err() != nil || isTransportError(ttlErr)) {
+		return nil, ttlErr
+	}
 
 	var seconds any
 	switch {
@@ -148,7 +202,31 @@ func (session *redisSession) readKeyRow(ctx context.Context, key string) []any {
 	case ttl >= 0:
 		seconds = int64(ttl.Seconds())
 	}
-	return []any{key, keyType, seconds, session.readKeyValue(ctx, key, keyType)}
+	value := session.readKeyValue(ctx, key, keyType)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return []any{key, keyType, seconds, value}, nil
+}
+
+func isTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// readKeyRow returns one key as a row: its type, its time to live, and its value.
+func (session *redisSession) readKeyRow(ctx context.Context, key string) []any {
+	row, err := session.readKeyRowChecked(ctx, key)
+	if err != nil {
+		return []any{key, unreadableCell, unreadableCell, unreadableCell}
+	}
+	return row
 }
 
 // ReadPage reads the keyspace with a cursor, not an offset, so a later page is reached by
@@ -164,16 +242,13 @@ func (session *redisSession) ReadPage(
 
 	startedAt := time.Now()
 	wanted := window.Offset + window.Limit + 1
-	keys, err := session.scanKeys(ctx, BuildMatchPattern(target.Prefix), wanted)
+	scanLimit := wanted
+	if len(target.Filter) > 0 && scanLimit < catalogKeyLimit {
+		scanLimit = catalogKeyLimit
+	}
+	named, err := session.scanPrefixKeys(ctx, target.Prefix, scanLimit)
 	if err != nil {
 		return db.QueryResult{}, db.WrapDatabaseError(err)
-	}
-
-	named := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if MatchesPrefix(key, target.Prefix) {
-			named = append(named, key)
-		}
 	}
 	slices.Sort(named)
 
@@ -207,7 +282,7 @@ func (session *redisSession) CountRead(
 	if !isKeyRead {
 		return 0, false, nil
 	}
-	keys, err := session.scanKeys(ctx, BuildMatchPattern(target.Prefix), catalogKeyLimit)
+	keys, err := session.scanPrefixKeys(ctx, target.Prefix, catalogKeyLimit)
 	if err != nil {
 		return 0, false, db.WrapDatabaseError(err)
 	}
@@ -215,18 +290,20 @@ func (session *redisSession) CountRead(
 	if len(keys) >= catalogKeyLimit {
 		return 0, false, nil
 	}
-	counted := int64(0)
-	for _, key := range keys {
-		if MatchesPrefix(key, target.Prefix) {
-			counted++
-		}
-	}
-	return counted, true, nil
+	return int64(len(keys)), true, nil
 }
 
 // RunQuery runs the commands of a buffer in order, and returns the result of the last one.
 func (session *redisSession) RunQuery(
 	ctx context.Context, buffer string, rowLimit int, _ []any,
+) (db.QueryResult, error) {
+	return session.runCommands(ctx, buffer, rowLimit)
+}
+
+// runCommands runs the commands of a buffer in order. A negative rowLimit leaves rows
+// uncapped for internal streaming exports.
+func (session *redisSession) runCommands(
+	ctx context.Context, buffer string, rowLimit int,
 ) (db.QueryResult, error) {
 	startedAt := time.Now()
 	commands := []RedisCommand{}
@@ -270,13 +347,16 @@ func (session *redisSession) StreamQuery(
 	}
 	keys, err := session.scanKeys(ctx, readMatchPattern(command), everyKey)
 	if err != nil {
-		return 0, err
+		return 0, db.WrapDatabaseError(err)
 	}
 	slices.Sort(keys)
 
 	batcher := db.NewRowBatcher(batchSize, onBatch)
 	for _, key := range keys {
-		row := session.readKeyRow(ctx, key)
+		row, rowErr := session.readKeyRowChecked(ctx, key)
+		if rowErr != nil {
+			return batcher.CountRows(), db.WrapDatabaseError(rowErr)
+		}
 		if batchErr := batcher.AddRow(row, KeyResultColumns); batchErr != nil {
 			return batcher.CountRows(), batchErr
 		}
@@ -301,11 +381,10 @@ func readMatchPattern(command RedisCommand) string {
 // streamCommandReply exports what one buffer of commands answered. The reply is the whole
 // result, so it is read once and handed over in batches.
 func (session *redisSession) streamCommandReply(
-	ctx context.Context, buffer string, params []any,
+	ctx context.Context, buffer string, _ []any,
 	onBatch func(rows [][]any, columns []db.ResultColumn) error,
 ) (int64, error) {
-	// A row limit below zero caps nothing, because an export wants every row.
-	answered, err := session.RunQuery(ctx, buffer, -1, params)
+	answered, err := session.runCommands(ctx, buffer, -1)
 	if err != nil {
 		return 0, err
 	}
@@ -375,16 +454,9 @@ func (session *redisSession) BuildTableDDL(
 	ctx context.Context, table db.TableRef,
 ) ([]string, error) {
 	pattern := BuildMatchPattern(table.Name)
-	keys, err := session.scanKeys(ctx, pattern, catalogKeyLimit)
+	named, err := session.scanPrefixKeys(ctx, table.Name, catalogKeyLimit)
 	if err != nil {
 		return nil, db.WrapDatabaseError(err)
-	}
-
-	named := make([]string, 0, len(keys))
-	for _, key := range keys {
-		if MatchesPrefix(key, table.Name) {
-			named = append(named, key)
-		}
 	}
 
 	types := map[string]int{}
@@ -446,7 +518,7 @@ func (session *redisSession) ApplyChanges(ctx context.Context, changes []db.Chan
 		if err != nil {
 			return err
 		}
-		commands = append(commands, command)
+		commands = append(commands, adaptKeepTTL(command, session.Descriptor.ServerVersion))
 	}
 	if len(commands) == 0 {
 		return nil
@@ -467,6 +539,25 @@ func (session *redisSession) ApplyChanges(ctx context.Context, changes []db.Chan
 		return db.WrapDatabaseError(err)
 	}
 	return nil
+}
+
+// keepTTLScript sets a string value and puts its time to live back.
+const keepTTLScript = "local ttl = redis.call('PTTL', KEYS[1]) " +
+	"redis.call('SET', KEYS[1], ARGV[1]) " +
+	"if ttl > 0 then redis.call('PEXPIRE', KEYS[1], ttl) end " +
+	"return 'OK'"
+
+// adaptKeepTTL returns SET key value KEEPTTL as a script on a server before 6.0, which has
+// no KEEPTTL. A version that cannot be read keeps the command.
+func adaptKeepTTL(command RedisCommand, serverVersion string) RedisCommand {
+	if command.Name != "SET" || len(command.Args) != 3 || command.Args[2] != "KEEPTTL" {
+		return command
+	}
+	major, _, _ := strings.Cut(strings.TrimSpace(serverVersion), ".")
+	if number, err := strconv.Atoi(major); err != nil || number >= 6 {
+		return command
+	}
+	return RedisCommand{Name: "EVAL", Args: []string{keepTTLScript, "1", command.Args[0], command.Args[1]}}
 }
 
 func (session *redisSession) ListActivity(ctx context.Context) ([]db.Activity, error) {
@@ -502,7 +593,10 @@ func (session *redisSession) CancelRunningQuery(context.Context) (bool, error) {
 }
 
 func (session *redisSession) Ping(ctx context.Context) error {
-	return session.client.Ping(ctx).Err()
+	if err := session.client.Ping(ctx).Err(); err != nil {
+		return db.WrapDatabaseError(err)
+	}
+	return nil
 }
 
 func (session *redisSession) Close() error {

@@ -14,10 +14,11 @@ import (
 
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
-	"github.com/masumedb/masume/internal/present"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query"
 	"github.com/masumedb/masume/internal/query/build"
 	"github.com/masumedb/masume/internal/query/result"
+	"github.com/masumedb/masume/internal/query/syntax"
 )
 
 // Content is the part of a schema a dump holds.
@@ -79,15 +80,15 @@ type Report struct {
 
 // Describe counts what the dump wrote. A part the dump held none of is left out.
 func (report Report) Describe() string {
-	parts := []string{present.FormatCountOf(int64(report.Tables), "table", "tables")}
+	parts := []string{format.FormatCountOf(int64(report.Tables), "table", "tables")}
 	if report.Views > 0 {
-		parts = append(parts, present.FormatCountOf(int64(report.Views), "view", "views"))
+		parts = append(parts, format.FormatCountOf(int64(report.Views), "view", "views"))
 	}
 	if report.Objects > 0 {
 		parts = append(parts,
-			present.FormatCountOf(int64(report.Objects), "object", "objects"))
+			format.FormatCountOf(int64(report.Objects), "object", "objects"))
 	}
-	parts = append(parts, present.FormatCountOf(report.Rows, "row", "rows"))
+	parts = append(parts, format.FormatCountOf(report.Rows, "row", "rows"))
 	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
@@ -793,15 +794,24 @@ func addIfExists(statement string, dialect *query.Dialect, schema, name string) 
 // them. ClickHouse answers a definition without one, and the statements of a dump are split
 // on semicolons.
 func writeDefinition(writer *sqlWriter, lines []string) {
-	for at := len(lines) - 1; at >= 0; at-- {
-		text := strings.TrimRight(lines[at], " \t")
-		if text == "" {
-			continue
+	joined := strings.Join(lines, "\n")
+	code := syntax.ReadCodeTokens(joined, syntax.FlavourStandard)
+	needsSemicolon := len(code) > 0 && code[len(code)-1].Text != ";"
+	if needsSemicolon {
+		for at := len(lines) - 1; at >= 0; at-- {
+			text := strings.TrimRight(lines[at], " \t")
+			if text == "" {
+				continue
+			}
+			// If the last non-empty line ends in a line comment, put `;` on its own line
+			// so the semicolon is not swallowed by the comment.
+			if strings.Contains(text, "--") {
+				lines = append(lines, ";")
+			} else {
+				lines[at] = text + ";"
+			}
+			break
 		}
-		if !strings.HasSuffix(text, ";") {
-			lines[at] = text + ";"
-		}
-		break
 	}
 	for _, line := range lines {
 		writer.writeLine(line)

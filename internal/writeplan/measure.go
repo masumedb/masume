@@ -16,10 +16,10 @@ type measurer struct {
 	table   db.TableRef
 }
 
-func (measure measurer) dialect() *query.Dialect { return measure.session.Dialect() }
+func (measure measurer) readDialect() *query.Dialect { return measure.session.Dialect() }
 
 func (measure measurer) quotedTable() string {
-	return measure.dialect().BuildQualifiedName(measure.table.Qualified())
+	return measure.readDialect().BuildQualifiedName(measure.table.Qualified())
 }
 
 // buildPredicate returns the write WHERE clause, or an empty string if absent.
@@ -31,7 +31,16 @@ func (measure measurer) buildPredicate() string {
 }
 
 func (measure measurer) readOneCount(ctx context.Context, sql string) (int64, error) {
-	answered, err := measure.session.RunQuery(ctx, sql, 1, nil)
+	run := func(running context.Context) (db.QueryResult, error) {
+		return measure.session.RunQuery(running, sql, 1, nil)
+	}
+	var answered db.QueryResult
+	var err error
+	if session, full := measure.session.(db.Session); full {
+		answered, err = db.RunGuardedRead(ctx, session, sql, run)
+	} else {
+		answered, err = run(ctx)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -48,7 +57,7 @@ func (measure measurer) countRows(ctx context.Context, plan *Plan) {
 		return
 	}
 
-	counted := "select " + measure.dialect().CountExpression + " from " + measure.quotedTable()
+	counted := "select " + measure.readDialect().CountExpression + " from " + measure.quotedTable()
 	rows, err := measure.readOneCount(ctx, counted+measure.buildPredicate())
 	if err != nil {
 		plan.RowsReason = db.DescribeError(err)
@@ -85,7 +94,15 @@ func (measure measurer) readCascades(ctx context.Context, plan *Plan) {
 
 // readTriggers returns matching triggers. Engine adapters return the target table in Detail and trigger events in Events.
 func (measure measurer) readTriggers(ctx context.Context) ([]Cascade, error) {
-	objects, err := measure.session.ListSchemaObjects(ctx)
+	var (
+		objects []db.SchemaObject
+		err     error
+	)
+	if scoped, ok := measure.session.(db.TableCascadeReader); ok {
+		objects, err = scoped.ListTableTriggers(ctx, measure.table)
+	} else {
+		objects, err = measure.session.ListSchemaObjects(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +140,15 @@ func (measure measurer) runsTrigger(object db.SchemaObject) bool {
 
 // readKeysPointingHere separates cascading foreign keys from references that may block a delete.
 func (measure measurer) readKeysPointingHere(ctx context.Context, plan *Plan) {
-	relationships, err := measure.session.ListRelationships(ctx)
+	var (
+		relationships []db.Relationship
+		err           error
+	)
+	if scoped, ok := measure.session.(db.TableCascadeReader); ok {
+		relationships, err = scoped.ListTableReferrers(ctx, measure.table)
+	} else {
+		relationships, err = measure.session.ListRelationships(ctx)
+	}
 	if err != nil {
 		if plan.CascadesReason == "" {
 			plan.CascadesReason = db.DescribeError(err)
@@ -173,7 +198,7 @@ func (measure measurer) countFollowedRows(
 	if !built {
 		return 0, false
 	}
-	dialect := measure.dialect()
+	dialect := measure.readDialect()
 	child := dialect.BuildQualifiedName(
 		query.QualifiedName{Schema: relationship.Schema, Name: relationship.Table})
 
@@ -192,7 +217,7 @@ func (measure measurer) buildReferencingPredicate(relationship db.Relationship) 
 	if len(relationship.Columns) != 1 || len(relationship.TargetColumns) != 1 {
 		return "", false
 	}
-	dialect := measure.dialect()
+	dialect := measure.readDialect()
 	table := dialect.QuoteIdentifierIfNeeded(measure.table.Schema) + "." +
 		dialect.QuoteIdentifierIfNeeded(measure.table.Name)
 	return dialect.QuoteIdentifierIfNeeded(relationship.Columns[0]) + " in (select " +

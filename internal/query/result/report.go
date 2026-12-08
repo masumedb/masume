@@ -22,6 +22,8 @@ type ReportBlock struct {
 	Fence   string
 	Columns []query.ResultColumn
 	Rows    [][]any
+	// Drawing is a chart as SVG, which only an HTML report draws.
+	Drawing string
 	// Note is a line under the block, such as what a statement changed, or why it holds
 	// no rows.
 	Note string

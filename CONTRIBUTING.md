@@ -110,7 +110,7 @@ The whole tree follows one style. Read a file next to the one you change.
 - A change in behaviour needs a test. The test must fail without the change.
 - Use table-driven tests when there is more than one case.
 - Spec tests live in `*_spec_test.go` files and use the `_test` package. They use only the exported API.
-- `internal/ui/frame_safety_test.go` renders views and cards with hostile values. It checks screen width and control characters. Add new views and cards to that test.
+- `internal/tui/frame_safety_test.go` renders views and cards with hostile values. It checks screen width and control characters. Add new views and cards to that test.
 - No test needs a server unless it is behind the `integration` build tag.
 
 ## User-visible changes

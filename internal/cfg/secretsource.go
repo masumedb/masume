@@ -2,6 +2,7 @@ package cfg
 
 import (
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -76,9 +77,21 @@ func ListSecretSourceNames(sources []SecretSource) []string {
 	return names
 }
 
-// quoteForShell quotes a value as one literal shell argument.
-func quoteForShell(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+// quoteForPlatform quotes a value as one literal shell argument for the target OS.
+// On Windows, cmd.exe cannot safely quote characters that break out of double quotes or
+// trigger variable expansion/command termination, so those are rejected.
+func quoteForPlatform(goos, value string) (string, error) {
+	if strings.ContainsRune(value, '\x00') {
+		return "", fmt.Errorf("secret reference contains a NUL byte")
+	}
+	if goos == "windows" {
+		if strings.ContainsAny(value, "\"%!\r\n") {
+			return "", fmt.Errorf("secret reference contains characters that cmd.exe cannot quote safely")
+		}
+		trailing := len(value) - len(strings.TrimRight(value, `\`))
+		return `"` + value + strings.Repeat(`\`, trailing) + `"`, nil
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'", nil
 }
 
 func validateSecretCommand(command string) error {
@@ -144,7 +157,11 @@ func BuildSecretCommand(source SecretSource, reference string) (string, error) {
 	if err := validateSecretCommand(source.Command); err != nil {
 		return "", err
 	}
-	return strings.ReplaceAll(source.Command, secretReferenceMark, quoteForShell(reference)), nil
+	quoted, err := quoteForPlatform(runtime.GOOS, reference)
+	if err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(source.Command, secretReferenceMark, quoted), nil
 }
 
 // ApplySecretCommand builds the profile command from the store and secret reference.

@@ -215,8 +215,11 @@ func readLongOperator(sql string, start int) string {
 // readDollarQuoteEnd reads a `$tag$ … $tag$` body.
 func readDollarQuoteEnd(sql string, start int) (run, bool) {
 	index := start + 1
-	for index < len(sql) && (isWordStart(sql[index]) || sql[index] == '_') {
+	if index < len(sql) && (isWordStart(sql[index]) || sql[index] == '_') {
 		index++
+		for index < len(sql) && (isWordStart(sql[index]) || isDigit(sql[index]) || sql[index] == '_') {
+			index++
+		}
 	}
 	if at(sql, index) != '$' {
 		return run{}, false
@@ -264,6 +267,15 @@ func scanBlockComment(sql string, index int) (Token, bool) {
 	return buildRunToken(TokenComment, index, readBlockCommentEnd(sql, index)), true
 }
 
+// readFlatBlockCommentEnd reads a non-nesting /* ... */ block comment, as MySQL parses it.
+func readFlatBlockCommentEnd(sql string, start int) run {
+	closing := strings.Index(sql[start+2:], "*/")
+	if closing == -1 {
+		return run{end: len(sql)}
+	}
+	return run{end: start + 2 + closing + 2, terminated: true}
+}
+
 // scanMysqlBlockComment scans MySQL /*! and MariaDB /*M! executable comment bodies as code. Other block comments remain comments.
 func scanMysqlBlockComment(sql string, index int) (Token, bool) {
 	if sql[index] != '/' || at(sql, index+1) != '*' {
@@ -275,7 +287,7 @@ func scanMysqlBlockComment(sql string, index int) (Token, bool) {
 	if held := at(sql, index+2); (held == 'M' || held == 'm') && at(sql, index+3) == '!' {
 		return Token{Kind: TokenOperator, Start: index, End: index + 4}, true
 	}
-	return buildRunToken(TokenComment, index, readBlockCommentEnd(sql, index)), true
+	return buildRunToken(TokenComment, index, readFlatBlockCommentEnd(sql, index)), true
 }
 
 func scanString(sql string, index int) (Token, bool) {
@@ -311,6 +323,16 @@ func scanQuotedName(sql string, index int) (Token, bool) {
 		return Token{}, false
 	}
 	return buildRunToken(TokenQuoted, index, readQuotedEnd(sql, index, character, false)), true
+}
+
+// scanMysqlQuoted scans MySQL backtick identifiers and double-quoted strings/identifiers.
+// In default MySQL (without NO_BACKSLASH_ESCAPES), "..." supports backslash escapes like \".
+func scanMysqlQuoted(sql string, index int) (Token, bool) {
+	character := sql[index]
+	if !isIdentifierQuote(character) {
+		return Token{}, false
+	}
+	return buildRunToken(TokenQuoted, index, readQuotedEnd(sql, index, character, character == '"')), true
 }
 
 func scanDollarString(sql string, index int) (Token, bool) {
@@ -406,7 +428,7 @@ var standardScanners = []scanner{
 }
 
 var mysqlScanners = []scanner{
-	scanLineComment, scanHashComment, scanMysqlBlockComment, scanEscapingString, scanQuotedName,
+	scanLineComment, scanHashComment, scanMysqlBlockComment, scanEscapingString, scanMysqlQuoted,
 	scanParameter, scanNumber, scanWord, scanOperator,
 }
 

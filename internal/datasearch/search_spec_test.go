@@ -77,3 +77,16 @@ func TestSearchCapsTheRowsOfATable(t *testing.T) {
 		t.Errorf("report: %+v", report)
 	}
 }
+
+func TestTheReportNamesTheMatchedAndTheFailedTables(t *testing.T) {
+	report := datasearch.Report{
+		Matches:  []datasearch.Match{{Rows: 100, Capped: true, Columns: []string{"note", "city"}}},
+		Searched: 4, Failed: []string{"logs"},
+	}
+	if text := report.Describe("Oslo"); text != "1 table of 4 holds Oslo · not searched: logs" {
+		t.Errorf("the summary is %q", text)
+	}
+	if text := report.Matches[0].Describe(); text != "100+ rows · note, city" {
+		t.Errorf("the match reads %q", text)
+	}
+}

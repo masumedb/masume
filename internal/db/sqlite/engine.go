@@ -47,6 +47,10 @@ var Dialect = &query.Dialect{
 	DropRoutine: func(*query.Dialect, string, string, string) string {
 		return "-- SQLite stored routines are unsupported"
 	},
+	CopyTable: func(_ *query.Dialect, source, copied string) string {
+		return "-- keys, indexes and constraints are not copied\n" +
+			"create table " + copied + " as select * from " + source + ";"
+	},
 }
 
 // Support is everything known about a SQLite file before it is opened.

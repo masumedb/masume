@@ -178,6 +178,8 @@ paths = []   # example: ["~/notes/sql"]
 # mcp                  = "read-only"  # off read-only read-write full. The default is the global [mcp] access limit.
 # group                = "work/shop"  # group in the picker. / separates levels
 # description          = "one line about this connection"
+# color                = "accent_alt" # theme colour name or #rrggbb, for the profile name in the picker and the title bar
+# icon                 = "🛒"          # one character or an icon name, such as table. drawn before the profile name
 # ai_instructions      = "what the model should know about this database"
 # Environment defaults apply to absent file settings. Changing env in the form does not change confirmation.
 # Undo covers eligible single updates, deletes and truncates. Captured target rows exclude cascades and trigger effects.
@@ -300,7 +302,7 @@ notify_after        = 10         # seconds. a longer run that ends while the win
 # Unlisted actions retain the preset binding. An empty list removes the binding. docs/keys.md describes every action.
 #
 [keys]
-preset = "default"
+preset = "default" # default modern
 #
 # [keys.global]   # handled in every pane
 # activate-tab         = ["meta+digit"]
@@ -322,6 +324,7 @@ preset = "default"
 # focus-previous-pane  = ["shift+tab"]
 # focus-result         = ["meta+p r"]
 # focus-sidebar        = ["meta+p s"]
+# go-to-connection     = ["ctrl+digit"]
 # move-tab-left          = ["meta+shift+up"]
 # move-tab-right         = ["meta+shift+down"]
 # move-tab-to-other-side = ["meta+p m"]
@@ -336,6 +339,7 @@ preset = "default"
 # next-view            = ["."]
 # notebook-run-policy    = ["meta+o p"]
 # open-picker          = ["ctrl+n"]
+# open-sql-file        = ["meta+o o"]
 # previous-connection  = ["{", "meta+left"]
 # previous-statement   = [";"]
 # previous-tab         = ["[", "meta+up"]
@@ -347,21 +351,29 @@ preset = "default"
 # run-at-cursor        = ["ctrl+r"]
 # run-batch            = ["meta+r"]
 # save-query           = ["ctrl+p"]
+# save-sql-file        = ["meta+o s"]
+# save-sql-file-as     = ["meta+o S"]
 # select-view          = ["digit"]
 # send-to-ai           = ["meta+i"]
 # show-activity        = ["meta+o a"]
 # show-ai-chat         = ["ctrl+i"]
+# show-connection-info = ["meta+o i"]
 # show-help            = ["?"]
 # show-history         = ["ctrl+t"]
 # show-notebooks         = ["meta+o n"]
 # show-palette         = ["ctrl+k"]
 # show-saved           = ["ctrl+q"]
 # show-themes          = ["meta+o t"]
+# switch-database      = ["meta+o d"]
 # toggle-autocommit    = ["ctrl+o"]
+# toggle-editor        = ["meta+q"]
 # toggle-result        = ["meta+d"]
 # toggle-sidebar       = ["meta+s"]
 # toggle-split-view    = ["meta+v"]
 # undo-write           = ["meta+u"]
+# write-cell-csv         = ["meta+o c"]
+# write-notebook-html    = ["meta+o h"]
+# write-notebook-json    = ["meta+o j"]
 # write-notebook-report  = ["meta+o r"]
 #
 # [keys.grid]   # the rows of the result
@@ -549,6 +561,7 @@ preset = "default"
 # copy-value        = ["ctrl+a", "y"]
 # delete-connection = ["d"]
 # discard-changes   = ["x"]
+# duplicate-connection = ["c"]
 # edit-cell            = ["e"]
 # edit-connection   = ["e"]
 # filter-connections   = ["/"]
@@ -585,6 +598,7 @@ preset = "default"
 # scroll-forward    = ["pagedown"]
 # scroll-left          = ["left"]
 # scroll-right         = ["right"]
+# search-settings      = ["/"]
 # send-question        = ["return"]
 # set-default       = ["ctrl+d"]
 # set-empty         = ["ctrl+e"]
@@ -594,8 +608,10 @@ preset = "default"
 # step-back            = ["escape"]
 # stop-ai-reply     = ["ctrl+x"]
 # stop-session         = ["x"]
+# switch-connection    = ["ctrl+n"]
 # test-connection   = ["ctrl+t"]
 # toggle-idle-sessions = ["i"]
+# toggle-json-tree     = ["ctrl+t"]
 # toggle-statements    = ["s"]
 # toggle-value      = ["space"]
 # toggle-whole-word    = ["meta+w"]

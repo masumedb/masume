@@ -257,7 +257,10 @@ func (session *clickhouseSession) runOne(
 		return db.QueryResult{}, session.failStatement(ctx, id, err)
 	}
 	defer reader.close()
-	wanted := db.ReadOverscanRowLimit(rowLimit)
+	wanted := -1
+	if rowLimit >= 0 {
+		wanted = db.ReadOverscanRowLimit(rowLimit)
+	}
 	read, readErr := reader.readRows(wanted)
 	if readErr != nil {
 		return db.QueryResult{}, session.failStatement(ctx, id, readErr)

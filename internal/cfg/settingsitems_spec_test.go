@@ -272,12 +272,12 @@ func TestTheMcpSectionHoldsOneRowPerConnection(t *testing.T) {
 
 	shop := findItem(t, sources, cfg.SectionMcp, cfg.ItemProfilePrefix+"shop",
 		cfg.PageConnections)
-	if !cfg.IsSettingOn(shop.Value) {
+	if shop.Value != cfg.ServedDefault {
 		t.Errorf("the served connection reads %q", shop.Value)
 	}
 	warehouse := findItem(t, sources, cfg.SectionMcp, cfg.ItemProfilePrefix+"warehouse",
 		cfg.PageConnections)
-	if cfg.IsSettingOn(warehouse.Value) {
+	if warehouse.Value != cfg.ServedNot {
 		t.Errorf("a connection that is not served reads %q", warehouse.Value)
 	}
 	if warehouse.Detail != "not served" {
@@ -484,6 +484,28 @@ func TestAProfileRowOpensAConnectionToAnOutsideAgent(t *testing.T) {
 	}
 	if !cfg.ServesMcpProfile(closed.Mcp, "warehouse") {
 		t.Errorf("the server dropped warehouse: %v", closed.Mcp.Profiles)
+	}
+}
+
+// A connection row serves the connection with the access level of its profile, and the
+// default level takes the key out of the profile again.
+func TestAProfileRowSetsTheAccessOfTheConnection(t *testing.T) {
+	sources := buildTestSources()
+	sources.Profiles = []cfg.Profile{{Name: "shop"}}
+	body := "[profile.shop]\nengine = \"sqlite\"\n"
+
+	written, built := applyToFile(
+		t, body, sources, []string{cfg.PageConnections}, cfg.ItemProfilePrefix+"shop", "read-write")
+	if !cfg.ServesMcpProfile(built.Mcp, "shop") || built.Profiles[0].McpAccess != cfg.McpReadWrite {
+		t.Fatalf("the change read %v and %q", built.Mcp.Profiles, built.Profiles[0].McpAccess)
+	}
+	if !strings.Contains(written, "mcp = \"read-write\"") || !strings.Contains(written, "engine = \"sqlite\"") {
+		t.Errorf("the profile was not written:\n%s", written)
+	}
+
+	reset, _ := applyToFile(t, written, built, []string{cfg.PageConnections}, cfg.ItemProfilePrefix+"shop", cfg.ServedDefault)
+	if strings.Contains(reset, "mcp = ") || !strings.Contains(reset, "engine = \"sqlite\"") {
+		t.Errorf("the default level kept the key:\n%s", reset)
 	}
 }
 

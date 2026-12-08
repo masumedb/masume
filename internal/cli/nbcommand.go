@@ -12,6 +12,7 @@ import (
 	"github.com/masumedb/masume/internal/db/engines"
 	"github.com/masumedb/masume/internal/headless"
 	"github.com/masumedb/masume/internal/notebook"
+	"github.com/masumedb/masume/internal/task"
 )
 
 // `masume nb run` runs a notebook file. internal/headless runs the cells
@@ -137,7 +138,7 @@ func parseNotebookArguments(argv []string) (notebookInvocation, error) {
 			held.only = append(held.only, value)
 		case strings.HasPrefix(argument, "-") && argument != "-":
 			return notebookInvocation{}, failArgument(
-				"unknown masume nb option: " + argument)
+				"unknown " + program + " nb option: " + argument)
 		default:
 			positional = append(positional, argument)
 		}
@@ -158,10 +159,10 @@ func finishNotebookInvocation(
 	case 2:
 		held.target, held.path = positional[0], positional[1]
 	case 0:
-		return notebookInvocation{}, failArgument("masume nb run requires a notebook file")
+		return notebookInvocation{}, failArgument(program + " nb run requires a notebook file")
 	default:
 		return notebookInvocation{}, failArgument(
-			"masume nb run accepts at most two positional arguments; received " +
+			program + " nb run accepts at most two positional arguments; received " +
 				strconv.Itoa(len(positional)))
 	}
 	if held.target != "" && held.profileName != "" {
@@ -188,67 +189,67 @@ func findUnknownCellIDs(only []string, book notebook.Notebook) []string {
 // runNotebookCommand runs `masume nb` and returns the exit code of the process.
 func runNotebookCommand(argv []string) int {
 	if len(argv) > 0 && (argv[0] == "--help" || argv[0] == "-h") {
-		fmt.Println(notebookUsage)
+		fmt.Println(nameProgram(notebookUsage))
 		return 0
 	}
 	if len(argv) == 0 || argv[0] != "run" {
-		fmt.Fprintln(os.Stderr, "masume: masume nb takes one command: run")
-		fmt.Fprintln(os.Stderr, "run masume nb --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+program+" nb takes one command: run")
+		fmt.Fprintln(os.Stderr, "run "+program+" nb --help for usage")
 		return 2
 	}
 
 	held, err := parseNotebookArguments(argv[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
-		fmt.Fprintln(os.Stderr, "run masume nb --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
+		fmt.Fprintln(os.Stderr, "run "+program+" nb --help for usage")
 		return 2
 	}
 	if held.help {
-		fmt.Println(notebookUsage)
+		fmt.Println(nameProgram(notebookUsage))
 		return 0
 	}
 
 	loaded := cfg.LoadConfigForWorkingDirectory(cfg.ResolveConfigPath())
 	for _, problem := range loaded.Project.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem)
+		fmt.Fprintln(os.Stderr, program+": "+problem)
 	}
 	for _, problem := range loaded.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem.Describe())
+		fmt.Fprintln(os.Stderr, program+": "+problem.Describe())
 	}
 
-	book, err := notebook.Read(held.path)
+	book, err := task.ReadNotebook(held.path)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: cannot read the notebook: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": cannot read the notebook: "+err.Error())
 		return 2
 	}
 	for _, problem := range book.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem)
+		fmt.Fprintln(os.Stderr, program+": "+problem)
 	}
 	if len(book.Cells) == 0 {
-		fmt.Fprintln(os.Stderr, "masume: this notebook holds no cell")
+		fmt.Fprintln(os.Stderr, program+": this notebook holds no cell")
 		return headless.CodeStatement
 	}
 	if book.UnreadableFrontMatter {
-		fmt.Fprintln(os.Stderr, "masume: the run policy of this notebook cannot be read; "+
+		fmt.Fprintln(os.Stderr, program+": the run policy of this notebook cannot be read; "+
 			"correct the front matter and run it again")
 		return 2
 	}
 
 	if missing := findUnknownCellIDs(held.only, book); len(missing) > 0 {
-		fmt.Fprintln(os.Stderr, "masume: this notebook holds no cell "+
+		fmt.Fprintln(os.Stderr, program+": this notebook holds no cell "+
 			strings.Join(missing, ", "))
 		return 2
 	}
 
 	profile, err := resolveNotebookProfile(held, book, loaded.Profiles)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return 2
 	}
 
 	password, err := cfg.ResolveProfilePassword(profile)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return headless.CodeConnection
 	}
 
@@ -276,10 +277,10 @@ func resolveNotebookProfile(
 	}
 	if start == nil {
 		return cfg.Profile{}, failArgument(
-			"masume nb run requires a connection: a target, --profile, or $DATABASE_URL")
+			program + " nb run requires a connection: a target, --profile, or $DATABASE_URL")
 	}
 	if !holdsProfile(book.Profiles, start.Name) {
-		fmt.Fprintln(os.Stderr, "masume: this notebook names the profiles "+
+		fmt.Fprintln(os.Stderr, program+": this notebook names the profiles "+
 			strings.Join(book.Profiles, ", ")+" and the run uses "+start.Name)
 	}
 	return *start, nil

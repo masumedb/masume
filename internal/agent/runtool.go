@@ -167,6 +167,14 @@ var planWrite = ToolDefinition{
 				"measured": false, "reason": "write measurement is unavailable on this connection",
 			}
 		}
+		statements := deps.Session.Language().SplitStatements(sql)
+		risk := language.ResolveBatchRisk(statements, deps.Session.Language())
+		if risk != statement.RiskNone && deps.Runner.AskToRun != nil {
+			permission := deps.Runner.AskToRun(ctx, PurposePlan, risk, statements)
+			if permission.Refusal != "" {
+				return map[string]any{"measured": false, "reason": permission.Refusal}
+			}
+		}
 		measured, held := deps.Runner.MeasureWrite(ctx, sql)
 		if !held {
 			return map[string]any{"measured": false, "reason": describeUnmeasured(sql, deps)}

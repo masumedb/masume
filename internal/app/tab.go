@@ -2,6 +2,7 @@ package app
 
 import (
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,6 +74,10 @@ type Tab struct {
 	Kind TabKind
 	// The query tab number in its connection, from 1. An empty query tab is labelled with it.
 	Number int
+	// The SQL file a query tab is bound to, and the text of that file at the last read or
+	// write.
+	File     string
+	FileText string
 	// The table a table tab is bound to.
 	Table db.TableRef
 	// The object an object tab shows.
@@ -89,6 +94,8 @@ type Tab struct {
 	// The rows the pane above the result takes in this tab. Zero uses the height of the
 	// kind of the tab.
 	PaneHeight int
+	// True while the pane above the result is drawn.
+	EditorShown bool
 
 	Editor  *EditorBuffer
 	Results *ResultStore
@@ -99,10 +106,6 @@ type Tab struct {
 	Filter []core.FilterStep
 	// The primary key order of a table tab. The read uses it where Sort is empty.
 	KeySort []core.SortState
-	// True while a table tab waits for the columns of its table before it reads its rows.
-	WaitsForKey bool
-	// True while the tab waits for its staged changes to be applied before it closes.
-	ClosingAfterApply bool
 	// The values of the `:name` placeholders of the statement.
 	Parameters map[string]any
 
@@ -112,7 +115,6 @@ type Tab struct {
 	// True while the plan view draws the text of the server and not the tree.
 	RawPlan bool
 
-	Focus Pane
 	// The staged changes of the grid. They are data until the run.
 	Pending core.PendingChanges
 	// PendingResultID is the result associated with the staged changes.
@@ -123,27 +125,8 @@ type Tab struct {
 	undone []core.PendingChanges
 	redone []core.PendingChanges
 	Target EditTarget
-	// The cell in its row the caret keeps while Up and Down move it through wrapped rows. It
-	// holds while the caret stands at WrapGoalCaret.
-	WrapGoal      int
-	WrapGoalCaret int
-	// The cursor of the grid and its scroll position.
-	GridRow          int
-	GridColumn       int
-	GridRowOffset    int
-	GridColumnOffset int
-	// True after scrolling independently of the grid cursor.
-	GridRolled bool
-	// True after scrolling the columns independently of the grid cursor.
-	GridColumnRolled bool
-	// The column key for retaining the cursor across compatible results.
-	GridColumnKey string
-	// The primary key values of the row the grid cursor moves to after the next read.
-	CursorRowKey map[string]any
 	// The columns that always draw at the left, whatever the window shows.
 	Frozen map[int]bool
-	// User-defined column widths. Missing entries use automatic widths.
-	ColumnWidths map[int]int
 	// The result columns in the order the grid draws them. Empty is the order of the result.
 	ColumnOrder []int
 	// The result columns the grid does not draw.
@@ -152,27 +135,18 @@ type Tab struct {
 	Unmasked bool
 	// The filter over the rows already read. It hides rows and reads none.
 	Screen present.ScreenFilter
-	// The scroll position of the plan tree and of the detail views.
-	DetailOffset int
-	// The first cell drawn of each line of the DDL view.
-	DetailColumnOffset int
-	// Expanded document nodes and the tree cursor position.
-	Opened        map[string]bool
-	TreeRow       int
-	TreeRowOffset int
-	// True after scrolling independently of the tree cursor.
-	TreeRolled bool
-	// How far the editor has scrolled, down its lines and along them.
-	EditorRowOffset    int
-	EditorColumnOffset int
-	// True after scrolling independently of the editor caret.
-	EditorRolled bool
+	// The column names of the result the column order and the hidden columns belong to.
+	columnKey string
+	// The rows of the result on show as the grid draws them.
+	grid gridCache
+	// The last compare of the result on show with the pinned result.
+	rowDiff rowDiffCache
+	// The expanded document nodes.
+	Opened map[string]bool
 	// What a search of the statement looks for, and what a replace writes in its place.
 	Find FindState
 	// Server diagnostics and the checked buffer text.
 	Served ServedDiagnostics
-	// True from an edit of the buffer until the typing stops.
-	Typing bool
 }
 
 // ServedDiagnostics is the answer of the server about one buffer.
@@ -208,7 +182,6 @@ func NewTableTab(id int, table db.TableRef, preview string) *Tab {
 func NewBuilderTab(id int) *Tab {
 	tab := newTab(id, TabBuilder, "")
 	tab.Builder = NewBuilder()
-	tab.Focus = PaneEditor
 	return tab
 }
 
@@ -223,24 +196,54 @@ func NewObjectTab(id int, object db.SchemaObject) *Tab {
 func newTab(id int, kind TabKind, sql string) *Tab {
 	return &Tab{
 		ID: id, Kind: kind, Editor: NewEditorBuffer(sql, len(sql)),
-		Results: NewResultStore(), View: DefaultView, Focus: PaneSidebar,
+		Results: NewResultStore(), View: DefaultView,
 		Pending: core.NewPendingChanges(), Frozen: map[int]bool{},
 		Screen: present.NoScreenFilter(), Parameters: map[string]any{},
-		Opened:   map[string]bool{},
-		ViewData: PaneContent{Kind: DataIdle, Reason: "write a query and run it"},
+		Opened:      map[string]bool{},
+		ViewData:    PaneContent{Kind: DataIdle, Reason: "write a query and run it"},
+		EditorShown: kind == TabQuery || kind == TabNotebook || kind == TabBuilder,
 	}
 }
 
 // IsBlank is true for a query tab with an empty editor and no execution state.
 func (tab *Tab) IsBlank() bool {
-	return tab.Kind == TabQuery && strings.TrimSpace(tab.Editor.Text) == "" &&
+	return tab.Kind == TabQuery && tab.File == "" && strings.TrimSpace(tab.Editor.Text) == "" &&
 		tab.Results.State().Kind == QueryIdle
 }
 
-// EditorVisible is true while the pane above the result is drawn. A query tab draws the
-// editor there, and a notebook tab draws its cells.
+// EditorVisible is true while the pane above the result is drawn. A query tab and a table
+// tab draw the editor there, a notebook tab draws its cells, and a builder tab its diagram.
 func (tab *Tab) EditorVisible() bool {
-	return tab.Kind == TabQuery || tab.Kind == TabNotebook || tab.Kind == TabBuilder
+	return tab.EditorShown
+}
+
+// TogglesEditor is true for a tab that can show and hide its editor: a query tab and a table
+// tab.
+func (tab *Tab) TogglesEditor() bool {
+	return tab.Kind == TabQuery || tab.Kind == TabTable
+}
+
+// ToggleEditor shows or hides the editor of a query tab or a table tab. It returns false for a
+// tab of another kind, which keeps its pane.
+func (tab *Tab) ToggleEditor() bool {
+	if !tab.TogglesEditor() {
+		return false
+	}
+	tab.EditorShown = !tab.EditorShown
+	return true
+}
+
+// ShowEditor shows the editor of a query tab or a table tab.
+func (tab *Tab) ShowEditor() {
+	if tab.TogglesEditor() {
+		tab.EditorShown = true
+	}
+}
+
+// ShowsResult is true while the result pane is drawn: where the result is not hidden, and
+// always where the editor is hidden.
+func (tab *Tab) ShowsResult(resultVisible bool) bool {
+	return resultVisible || !tab.EditorVisible()
 }
 
 // BuildsQuery is true for a builder tab that holds its state.
@@ -253,7 +256,7 @@ func (tab *Tab) EditsText() bool {
 	if tab.Kind == TabNotebook {
 		return tab.Notebook != nil && tab.Notebook.Editing
 	}
-	return tab.Kind == TabQuery
+	return (tab.Kind == TabQuery || tab.Kind == TabTable) && tab.EditorShown
 }
 
 // EditsStatements is true while the text being written is statements of the engine. The
@@ -303,8 +306,8 @@ func (tab *Tab) ReadCellOutcome(cell *NotebookCell) CellOutcome {
 	return outcome
 }
 
-// Label returns the table name, object name, notebook name, query name, or shortened
-// editor text.
+// Label returns the table name, object name, notebook name, file name, query name, or
+// shortened editor text.
 func (tab *Tab) Label() string {
 	switch tab.Kind {
 	case TabTable:
@@ -321,6 +324,9 @@ func (tab *Tab) Label() string {
 		}
 		return present.TruncateText(tab.Builder.DescribeTitle(), tabLabelWidth+2)
 	}
+	if tab.File != "" {
+		return present.TruncateText(filepath.Base(tab.File), tabLabelWidth+2)
+	}
 	if named := statement.FindQueryName(tab.Editor.Text); named != "" {
 		return present.TruncateText(named, tabLabelWidth+2)
 	}
@@ -335,6 +341,40 @@ func (tab *Tab) Label() string {
 }
 
 // NotebookName returns the name of the notebook of this tab.
+// FindNameRefusal returns the notice of a tab that takes its name from what it shows, and
+// nothing for a tab that takes a name.
+func (tab *Tab) FindNameRefusal() string {
+	switch tab.Kind {
+	case TabTable:
+		return "a table tab takes the name of its table"
+	case TabObject:
+		return "this tab takes the name of the " + string(tab.Object.Kind) + " it shows"
+	case TabCompare:
+		return "this tab takes the names of the schemas it compares"
+	}
+	return ""
+}
+
+// ReadName returns the name a name prompt starts from: the notebook title of a notebook tab,
+// else the query name comment.
+func (tab *Tab) ReadName() string {
+	if tab.Kind == TabNotebook {
+		return tab.NotebookName()
+	}
+	return statement.FindQueryName(tab.Editor.Text)
+}
+
+// ApplyName sets the title of a notebook tab, else writes the name as a comment on the first
+// line of the query.
+func (tab *Tab) ApplyName(name string) {
+	if tab.Kind == TabNotebook && tab.Notebook != nil {
+		tab.Notebook.Title = name
+		tab.Notebook.Dirty = true
+		return
+	}
+	tab.Editor.SetText(statement.ApplyQueryName(tab.Editor.Text, name))
+}
+
 func (tab *Tab) NotebookName() string {
 	if tab.Notebook == nil {
 		return "notebook"
@@ -382,6 +422,22 @@ func (tab *Tab) opensDocuments() bool {
 		return false
 	}
 	return present.HasDocumentColumn(active.State.Result.Columns, active.State.Result.Rows)
+}
+
+// ViewListView is the views a tab offers and the view it draws.
+type ViewListView struct {
+	Views []string `json:"views"`
+	View  string   `json:"view"`
+}
+
+// BuildViewList returns the views the tab offers and the view it draws.
+func (tab *Tab) BuildViewList(session db.SessionInfo) ViewListView {
+	offered := tab.Views(session)
+	view := ViewListView{Views: make([]string, 0, len(offered)), View: string(ResolveDrawnView(offered, tab.View))}
+	for _, held := range offered {
+		view.Views = append(view.Views, string(held))
+	}
+	return view
 }
 
 // ActiveView returns the selected view when available, or the first available view.
@@ -666,4 +722,14 @@ func copyPending(pending core.PendingChanges) core.PendingChanges {
 		copied.Inserts = append(copied.Inserts, held)
 	}
 	return copied
+}
+
+// ReadLastRunError returns the message of the server from the last run of this tab, where it
+// failed.
+func (tab *Tab) ReadLastRunError() string {
+	state := tab.Results.State()
+	if state.Kind == QueryFailed {
+		return state.Message
+	}
+	return ""
 }

@@ -31,6 +31,8 @@ Protocol messages go to stdout. Startup reports and errors go to stderr, usually
 profiles = ["shop"]
 ```
 
+The MCP connections page of the [settings](usage.md#settings) has one row per connection: `not served`, `default`, `read-only`, `read-write` or `full`. A level adds the profile to `profiles` and writes the `mcp` key of the profile. `default` removes that key. A connection from a project file has only `not served` and `served`.
+
 `--profile=shop` limits the server to `shop`, which must be an allowed profile. Access settings still apply. The connection tools then have no `profile` argument. Without `--profile`, every connection tool needs the argument, even when only one profile is allowed.
 
 `list_profiles` returns profiles with effective access above `off`. It shows names, engines, targets, configured databases, environments, descriptions, and access levels. A profile that needs a password prompt also has an `unreachable` field with the reason.

@@ -2,6 +2,8 @@ package present_test
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +46,32 @@ func TestMeasureTextAnswersTheCellsTheRendererDraws(t *testing.T) {
 				t.Errorf("MeasureTextUpTo(%q) is %d, wanted %d", held.text, measured, held.cells)
 			}
 		})
+	}
+}
+
+// ambiguousTexts are texts with a character of ambiguous East Asian width.
+var ambiguousTexts = []string{"§", "a§b", "±1", "§漢字"}
+
+// With RUNEWIDTH_EASTASIAN true, the renderer draws a character of ambiguous width in two
+// cells. The test runs again in a process with that variable set.
+func TestMeasureTextReadsTheEastAsianWidthOfTheRenderer(t *testing.T) {
+	if os.Getenv("MASUME_EAST_ASIAN_RUN") == "" {
+		command := exec.Command(os.Args[0], "-test.run=^TestMeasureTextReadsTheEastAsianWidthOfTheRenderer$")
+		command.Env = append(os.Environ(), "RUNEWIDTH_EASTASIAN=1", "MASUME_EAST_ASIAN_RUN=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("the run with RUNEWIDTH_EASTASIAN=1 failed: %v\n%s", err, output)
+		}
+	} else if drawn := lipgloss.Width("§"); drawn != 2 {
+		t.Fatalf("with RUNEWIDTH_EASTASIAN=1 the renderer draws § in %d cells, wanted 2", drawn)
+	}
+	for _, text := range ambiguousTexts {
+		drawn := lipgloss.Width(text)
+		if measured := present.MeasureText(text); measured != drawn {
+			t.Errorf("MeasureText(%q) is %d, the renderer draws %d", text, measured, drawn)
+		}
+		if measured := present.MeasureTextUpTo(text, 99); measured != drawn {
+			t.Errorf("MeasureTextUpTo(%q) is %d, the renderer draws %d", text, measured, drawn)
+		}
 	}
 }
 

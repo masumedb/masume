@@ -1,8 +1,11 @@
 package mongo
 
 import (
+	"bytes"
+	"encoding/json"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -234,7 +237,23 @@ func (relax *relaxer) writeString() error {
 	for index < len(relax.source) {
 		character := relax.source[index]
 		if character == '\\' && index+1 < len(relax.source) {
-			text.WriteString(readEscape(relax.source[index+1]))
+			next := relax.source[index+1]
+			if next == 'u' && index+6 <= len(relax.source) {
+				if code, err := strconv.ParseUint(relax.source[index+2:index+6], 16, 16); err == nil {
+					r := rune(code)
+					index += 6
+					if utf16.IsSurrogate(r) && index+6 <= len(relax.source) &&
+						relax.source[index] == '\\' && relax.source[index+1] == 'u' {
+						if low, err := strconv.ParseUint(relax.source[index+2:index+6], 16, 16); err == nil {
+							r = utf16.DecodeRune(r, rune(low))
+							index += 6
+						}
+					}
+					text.WriteRune(r)
+					continue
+				}
+			}
+			text.WriteString(readEscape(next))
 			index += 2
 			continue
 		}
@@ -252,6 +271,10 @@ func (relax *relaxer) writeString() error {
 // readEscape returns what the shell escape stands for.
 func readEscape(marked byte) string {
 	switch marked {
+	case 'b':
+		return "\b"
+	case 'f':
+		return "\f"
 	case 'n':
 		return "\n"
 	case 't':
@@ -336,7 +359,13 @@ func (relax *relaxer) findNextMeaning() int {
 
 // writeJSONString writes text as a JSON string.
 func writeJSONString(text string) string {
-	return strconv.Quote(text)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(text); err != nil {
+		return strconv.Quote(text)
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 func isBlank(character byte) bool {

@@ -26,6 +26,8 @@ type ToolCall struct {
 	Input map[string]any
 	// Arguments is the original input text for subsequent provider requests.
 	Arguments string
+	// ParseError is non-empty when Arguments was not valid JSON.
+	ParseError string
 }
 
 // ToolAnswer is the result of one call.

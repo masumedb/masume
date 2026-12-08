@@ -71,7 +71,8 @@ type kubeSource struct {
 	context string
 	read    func(arguments ...string) ([]byte, error)
 	// The data of each Secret and ConfigMap already read, by namespace, kind and name.
-	held map[string]map[string]string
+	held      map[string]map[string]string
+	listeners []net.Listener
 }
 
 // readKeyData returns the decoded data of one Secret or ConfigMap, or nothing where it
@@ -165,35 +166,74 @@ func resolvePodPort(container podContainer, engine core.Engine) int {
 // plainArgument matches an argument that every shell reads as it is written.
 var plainArgument = regexp.MustCompile(`^[A-Za-z0-9._:/@=-]+$`)
 
-// quoteArgument quotes a value as one argument of the shell that runs a profile command.
-func quoteArgument(value string) string {
+// quoteArgumentForOS quotes a value as one argument of the shell that runs a profile command.
+func quoteArgumentForOS(goos, value string) (string, error) {
+	if strings.ContainsRune(value, '\x00') {
+		return "", fmt.Errorf("command argument contains a NUL byte")
+	}
 	if plainArgument.MatchString(value) {
-		return value
+		return value, nil
 	}
-	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(value, `"`, `\"`) + `"`
+	if goos == "windows" {
+		if strings.ContainsAny(value, "\"%!\r\n") {
+			return "", fmt.Errorf("command argument contains characters that cmd.exe cannot quote safely")
+		}
+		trailing := len(value) - len(strings.TrimRight(value, `\`))
+		return `"` + value + strings.Repeat(`\`, trailing) + `"`, nil
 	}
-	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'", nil
 }
 
-// buildPasswordCommand returns the command that prints the value of one Secret key.
-func (source *kubeSource) buildPasswordCommand(namespace string, reference keyReference) string {
-	template := fmt.Sprintf(`{{index .data %q | base64decode}}`, reference.Key)
+// buildPasswordCommandForOS returns the command that prints the value of one Secret key.
+func (source *kubeSource) buildPasswordCommandForOS(goos, namespace string, reference keyReference) (string, error) {
+	var template string
+	if goos == "windows" {
+		if strings.ContainsAny(reference.Key, "`\"%!\r\n\x00") {
+			return "", fmt.Errorf("secret key cannot be safely quoted for cmd.exe")
+		}
+		template = "{{index .data `" + reference.Key + "` | base64decode}}"
+	} else {
+		template = fmt.Sprintf(`{{index .data %q | base64decode}}`, reference.Key)
+	}
+	secretName, err := quoteArgumentForOS(goos, reference.Name)
+	if err != nil {
+		return "", err
+	}
+	ns, err := quoteArgumentForOS(goos, namespace)
+	if err != nil {
+		return "", err
+	}
+	kubeCtx, err := quoteArgumentForOS(goos, source.context)
+	if err != nil {
+		return "", err
+	}
+	outputArg, err := quoteArgumentForOS(goos, "go-template="+template)
+	if err != nil {
+		return "", err
+	}
 	return strings.Join([]string{
-		kubeTool, "get", "secret", quoteArgument(reference.Name),
-		"--namespace", quoteArgument(namespace), "--context", quoteArgument(source.context),
-		"--output", quoteArgument("go-template=" + template),
-	}, " ")
+		kubeTool, "get", "secret", secretName,
+		"--namespace", ns, "--context", kubeCtx,
+		"--output", outputArg,
+	}, " "), nil
 }
 
-// findFreePort returns a port of this machine that nothing listens on now.
-func findFreePort() (int, error) {
+// reserveFreePort reserves a local port that stays bound until releasePorts is called,
+// preventing two pods in the same scan from receiving the same ephemeral port.
+func (source *kubeSource) reserveFreePort() (int, error) {
 	listener, err := net.Listen("tcp", localHost+":0")
 	if err != nil {
 		return 0, err
 	}
-	defer func() { _ = listener.Close() }()
+	source.listeners = append(source.listeners, listener)
 	return listener.Addr().(*net.TCPAddr).Port, nil
+}
+
+func (source *kubeSource) releasePorts() {
+	for _, listener := range source.listeners {
+		_ = listener.Close()
+	}
+	source.listeners = nil
 }
 
 // buildPodProfile returns a profile that reaches one database container of a pod through
@@ -203,12 +243,25 @@ func (source *kubeSource) buildPodProfile(held pod, container podContainer) (cfg
 	if !known {
 		return cfg.Profile{}, false, nil
 	}
-	localPort, err := findFreePort()
+	localPort, err := source.reserveFreePort()
 	if err != nil {
 		return cfg.Profile{}, false, err
 	}
 	namespace, name := held.Metadata.Namespace, held.Metadata.Name
 	remotePort := resolvePodPort(container, engine)
+
+	quotedCtx, err := quoteArgumentForOS(runtime.GOOS, source.context)
+	if err != nil {
+		return cfg.Profile{}, false, err
+	}
+	quotedNS, err := quoteArgumentForOS(runtime.GOOS, namespace)
+	if err != nil {
+		return cfg.Profile{}, false, err
+	}
+	quotedPod, err := quoteArgumentForOS(runtime.GOOS, "pod/"+name)
+	if err != nil {
+		return cfg.Profile{}, false, err
+	}
 
 	profile := cfg.Profile{
 		Name: name, Engine: engine, Host: localHost, Port: localPort,
@@ -219,8 +272,8 @@ func (source *kubeSource) buildPodProfile(held pod, container podContainer) (cfg
 		CommandTimeout: cfg.DefaultCommandTimeout, PageSize: cfg.DefaultPageSize,
 		Keepalive: cfg.DefaultKeepalive,
 		Command: strings.Join([]string{
-			kubeTool, "port-forward", "--context", quoteArgument(source.context),
-			"--namespace", quoteArgument(namespace), quoteArgument("pod/" + name),
+			kubeTool, "port-forward", "--context", quotedCtx,
+			"--namespace", quotedNS, quotedPod,
 			strconv.Itoa(localPort) + ":" + strconv.Itoa(remotePort),
 		}, " "),
 		WaitForPort: localPort,
@@ -232,9 +285,12 @@ func (source *kubeSource) buildPodProfile(held pod, container podContainer) (cfg
 	applyEnvironment(&profile, environment)
 	for variable, reference := range secrets {
 		if profile.Password != "" && environment[variable] == profile.Password {
-			profile.Auth = cfg.AuthCommand
-			profile.PasswordCommand = source.buildPasswordCommand(namespace, reference)
-			profile.Password = ""
+			passwordCommand, cmdErr := source.buildPasswordCommandForOS(runtime.GOOS, namespace, reference)
+			if cmdErr == nil {
+				profile.Auth = cfg.AuthCommand
+				profile.PasswordCommand = passwordCommand
+				profile.Password = ""
+			}
 			break
 		}
 	}
@@ -251,6 +307,7 @@ func BuildProfilesFromPods(
 		return nil, fmt.Errorf("invalid pod list JSON: %w", err)
 	}
 	source := &kubeSource{context: kubeContext, read: read, held: map[string]map[string]string{}}
+	defer source.releasePorts()
 	found := []cfg.Profile{}
 	for _, held := range list.Items {
 		if held.Status.Phase != "Running" {

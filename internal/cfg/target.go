@@ -110,15 +110,7 @@ func describeKnownSchemes() string {
 
 // resolveDefaultDatabase returns the database a URL without one connects to.
 func resolveDefaultDatabase(engine core.Engine, user string) string {
-	switch core.ResolveEngineInfo(engine).Family {
-	case core.FamilyPostgres:
-		return user
-	case core.FamilyRedis:
-		return "0"
-	case core.FamilyMongo:
-		return "admin"
-	}
-	return ""
+	return core.ResolveEngineInfo(engine).ResolveDefaultURLDatabase(user)
 }
 
 // readTargetSSLMode returns the SSL mode of a URL: the one its query names, the one its
@@ -219,13 +211,19 @@ func buildProfileFromURL(text string) (Profile, error) {
 	return built, nil
 }
 
-// holdsKeywordPairs is true for `key=value` pairs with a supported first keyword.
+// holdsKeywordPairs is true when the target begins with a supported `key=` pair, even if
+// later pairs are malformed, so broken DSNs are diagnosed without echoing credentials.
 func holdsKeywordPairs(text string) bool {
-	pairs, err := splitKeywordPairs(text)
-	if err != nil || len(pairs) == 0 {
+	trimmed := strings.TrimLeft(text, " ")
+	eq := strings.IndexByte(trimmed, '=')
+	if eq <= 0 {
 		return false
 	}
-	_, known := keywordAliases[strings.ToLower(pairs[0][0])]
+	first := trimmed[:eq]
+	if strings.ContainsRune(first, ' ') {
+		return false
+	}
+	_, known := keywordAliases[strings.ToLower(first)]
 	return known
 }
 
@@ -248,6 +246,9 @@ func splitKeywordPairs(text string) ([][2]string, error) {
 			at++
 		}
 		if at >= len(runes) || runes[at] != '=' {
+			if len(pairs) > 0 && keywordAliases[strings.ToLower(pairs[len(pairs)-1][0])] == "password" {
+				return nil, failTarget("missing = in the connection string")
+			}
 			return nil, failTarget("missing = after keyword %q", key.String())
 		}
 		at++
@@ -403,6 +404,10 @@ func holdsSqliteHeader(path string) bool {
 
 func buildProfileFromFilePath(path string) (Profile, error) {
 	if !holdsDatabaseFile(path) {
+		if strings.ContainsAny(path, "=@") {
+			return Profile{}, failTarget(
+				"unrecognized target; use a URL, keyword DSN, or SQLite database path")
+		}
 		return Profile{}, failTarget(
 			"unrecognized target %s; use a URL, keyword DSN, or SQLite database path", path)
 	}

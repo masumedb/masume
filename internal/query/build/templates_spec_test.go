@@ -3,6 +3,8 @@ package build_test
 import (
 	"testing"
 
+	"github.com/masumedb/masume/internal/db/cassandra"
+	"github.com/masumedb/masume/internal/db/clickhouse"
 	"github.com/masumedb/masume/internal/db/mysql"
 	"github.com/masumedb/masume/internal/db/postgres"
 	"github.com/masumedb/masume/internal/db/redis"
@@ -120,6 +122,50 @@ func TestGenerateRenameTableQuotesTheNewNameOnlyWhereItNeedsIt(t *testing.T) {
 				t.Errorf("got %q, want %q", got, held.want)
 			}
 		})
+	}
+}
+
+func TestGenerateCopyTableWritesTheCopyOfEachEngineFamily(t *testing.T) {
+	for _, held := range []struct {
+		name    string
+		dialect *query.Dialect
+		want    string
+	}{
+		{"postgres", postgres.Dialect,
+			"create table \"public\".\"users_copy\" (like \"public\".\"users\" including all);\n" +
+				"insert into \"public\".\"users_copy\" select * from \"public\".\"users\";"},
+		{"redshift", postgres.RedshiftDialect,
+			"create table \"public\".\"users_copy\" (like \"public\".\"users\" including defaults);\n" +
+				"insert into \"public\".\"users_copy\" select * from \"public\".\"users\";"},
+		{"mysql", mysql.Dialect,
+			"create table `public`.`users_copy` like `public`.`users`;\n" +
+				"insert into `public`.`users_copy` select * from `public`.`users`;"},
+		{"sqlite", sqlite.Dialect,
+			"-- keys, indexes and constraints are not copied\n" +
+				"create table \"public\".\"users_copy\" as select * from \"public\".\"users\";"},
+		{"sqlserver", sqlserver.Dialect,
+			"-- keys, indexes and constraints are not copied\n" +
+				"select * into [public].[users_copy] from [public].[users];"},
+		{"clickhouse", clickhouse.Dialect,
+			"create table `public`.`users_copy` as `public`.`users`;\n" +
+				"insert into `public`.`users_copy` select * from `public`.`users`;"},
+		{"cassandra copies no table", cassandra.Dialect, ""},
+		{"redis copies no table", redis.Dialect, ""},
+	} {
+		t.Run(held.name, func(t *testing.T) {
+			if got := build.GenerateCopyTable(users, "users_copy", held.dialect); got != held.want {
+				t.Errorf("got %q, want %q", got, held.want)
+			}
+		})
+	}
+}
+
+func TestGenerateCopyTableQuotesTheNewName(t *testing.T) {
+	got := build.GenerateCopyTable(users, "Users Copy", mysql.Dialect)
+	want := "create table `public`.`Users Copy` like `public`.`users`;\n" +
+		"insert into `public`.`Users Copy` select * from `public`.`users`;"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

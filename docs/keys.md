@@ -24,7 +24,7 @@ A scope is the pane or card where a binding applies. Cards and input fields hand
 
 While the editor has focus, unmodified global keys type characters: `?`, digits, brackets, braces, commas, periods, semicolons, and apostrophes. Use a modified binding or the palette during text entry.
 
-`return` is Enter. `digit` is any digit from `1` through `9`. Uppercase letters need Shift. `F` differs from `f`.
+`return` is Enter. `digit` is any digit from `1` through `9`. Uppercase letters need Shift. `F` differs from `f`. A terminal sends `ctrl+digit` only with the kitty keyboard protocol.
 
 `alt`, `meta`, and `option` are the same modifier. This reference and the help screen use Alt. Spaces separate key presses. `alt+p s` is Alt+P, then lowercase `s`. `C c` is uppercase C, then lowercase c.
 
@@ -54,6 +54,110 @@ The example removes the default F5 binding of `refresh-objects` and binds F5 to 
 
 Every registered action has a default binding. Some palette operations have no registered action or binding. See [palette operations](usage.md#palette-operations).
 
+## Presets
+
+`preset` under `[keys]` is the base key set. `default` is the key set in the tables of this page. `modern` has standard IDE shortcuts, no vim movement keys, and no `Ctrl+I`, `Ctrl+H` or `Ctrl+digit` chords. The Keys page of the settings writes `preset`. The palette rows `Keys: default` and `Keys: modern` switch the preset for the session only.
+
+The `modern` chords that differ from `default`:
+
+| Scope | Action | `default` | `modern` |
+| --- | --- | --- | --- |
+| `dialog` | `copy-ai-reply` | `ctrl+a` | `alt+c` |
+| `dialog` | `copy-value` | `ctrl+a` or `y` | `c` |
+| `editor` | `comment-lines` | `alt+c` | `ctrl+/` or `alt+/` |
+| `editor` | `find-in-statement` | `alt+f` | `ctrl+f` |
+| `editor` | `format-sql` | `ctrl+d` | `alt+shift+f` |
+| `editor` | `redo-edit` | `ctrl+shift+z` or `alt+z` | `ctrl+y` or `ctrl+shift+z` |
+| `editor` | `toggle-wrap` | `alt+l` | `alt+z` |
+| `global` | `ai-fix-error` | `ctrl+h` | `alt+shift+a` |
+| `global` | `apply-suggestion` | `alt+a` | `alt+m` |
+| `global` | `begin-transaction` | `ctrl+b` | `alt+t b` |
+| `global` | `close-connection` | `ctrl+w` | `alt+d w` |
+| `global` | `close-tab` | `alt+w` | `ctrl+w` |
+| `global` | `commit-transaction` | `ctrl+l` | `alt+t c` |
+| `global` | `explain-analyze` | `ctrl+y` | `alt+e` |
+| `global` | `export-csv` | `ctrl+s` | `alt+x c` |
+| `global` | `export-json` | `ctrl+g` | `alt+x j` |
+| `global` | `focus-editor` | `alt+p e` | `alt+g e` or `f7` |
+| `global` | `focus-other-side` | `alt+p v` | `alt+g o` |
+| `global` | `focus-result` | `alt+p r` | `alt+g r` or `f9` |
+| `global` | `focus-sidebar` | `alt+p s` | `alt+g s` or `f6` |
+| `global` | `go-to-connection` | `ctrl+digit` | `alt+g digit` |
+| `global` | `move-tab-left` | `alt+shift+up` | `alt+shift+left` |
+| `global` | `move-tab-right` | `alt+shift+down` | `alt+shift+right` |
+| `global` | `move-tab-to-other-side` | `alt+p m` | `alt+g m` |
+| `global` | `name-tab` | `alt+t` | `f2` |
+| `global` | `new-builder-tab` | `alt+j` | `alt+n b` |
+| `global` | `new-notebook-tab` | `alt+b` or `alt+shift+n` | `alt+n n` |
+| `global` | `new-query-tab` | `alt+n` | `ctrl+t` |
+| `global` | `next-connection` |  | `alt+down` |
+| `global` | `next-page` | `ctrl+f` | `ctrl+l` |
+| `global` | `next-tab` | `]` or `alt+down` | `alt+right` or `]` |
+| `global` | `notebook-run-policy` | `alt+o p` | `alt+n p` |
+| `global` | `open-sql-file` | `alt+o o` | `ctrl+o` |
+| `global` | `previous-connection` | `{` or `alt+left` | `alt+up` or `{` |
+| `global` | `previous-tab` | `[` or `alt+up` | `alt+left` or `[` |
+| `global` | `refresh-objects` | `f5` | `alt+f5` |
+| `global` | `reopen-tab` | `alt+shift+w` | `alt+shift+t` |
+| `global` | `reveal-sql` | `alt+e` | `alt+u` |
+| `global` | `rollback-transaction` | `ctrl+u` | `alt+t r` |
+| `global` | `run-at-cursor` | `ctrl+r` | `f5` or `ctrl+r` |
+| `global` | `run-batch` | `alt+r` | `shift+f5` or `alt+r` |
+| `global` | `save-query` | `ctrl+p` | `alt+s` |
+| `global` | `save-sql-file` | `alt+o s` | `ctrl+s` |
+| `global` | `save-sql-file-as` | `alt+o S` | `alt+shift+s` |
+| `global` | `show-activity` | `alt+o a` | `alt+d a` |
+| `global` | `show-ai-chat` | `ctrl+i` | `alt+a` |
+| `global` | `show-connection-info` | `alt+o i` | `alt+d i` |
+| `global` | `show-help` | `?` | `?` or `f1` |
+| `global` | `show-history` | `ctrl+t` | `alt+h` |
+| `global` | `show-notebooks` | `alt+o n` | `alt+n l` |
+| `global` | `show-palette` | `ctrl+k` | `ctrl+p` or `ctrl+k` |
+| `global` | `show-saved` | `ctrl+q` | `alt+b` |
+| `global` | `show-themes` | `alt+o t` | `alt+d t` |
+| `global` | `switch-database` | `alt+o d` | `alt+d d` |
+| `global` | `toggle-autocommit` | `ctrl+o` | `alt+t a` |
+| `global` | `toggle-result` | `alt+d` | `ctrl+j` |
+| `global` | `toggle-sidebar` | `alt+s` | `ctrl+b` |
+| `global` | `undo-write` | `alt+u` | `alt+t u` |
+| `global` | `write-cell-csv` | `alt+o c` | `alt+x l` |
+| `global` | `write-notebook-html` | `alt+o h` | `alt+x h` |
+| `global` | `write-notebook-json` | `alt+o j` | `alt+x n` |
+| `global` | `write-notebook-report` | `alt+o r` | `alt+x r` |
+| `grid` | `clear-rewrites` | `c` | `r` |
+| `grid` | `copy-menu` | `y` | `c` |
+| `grid` | `follow-foreign-key` | `g` | `k` |
+| `grid` | `go-to-column` | `a` | `g` |
+| `grid` | `insert-row` | `n` | `insert` or `n` |
+| `grid` | `move-column-left` | `alt+shift+left` | `<` |
+| `grid` | `move-column-right` | `alt+shift+right` | `>` |
+| `grid` | `pop-filter` | `u` | `backspace` |
+| `grid` | `redo-change` | `ctrl+shift+z` or `Z` | `ctrl+y` or `ctrl+shift+z` |
+| `grid` | `toggle-delete` | `d` | `delete` or `d` |
+| `plan` | `ai-check-plan` | `i` | `a` |
+| `plan` | `copy-plan` | `y` | `c` |
+| `definition` | `copy-definition` | `y` | `c` |
+| `document` | `clear-rewrites` | `c` | `r` |
+| `document` | `copy-path` | `shift+y` | `C` |
+| `document` | `copy-value` | `y` | `c` |
+| `document` | `pop-filter` | `u` | `backspace` |
+| `notebook` | `copy-cell` | `y` | `c` |
+| `notebook` | `cursor-down` | `down` or `j` | `down` |
+| `notebook` | `cursor-up` | `up` or `k` | `up` |
+| `notebook` | `delete-cell` | `d d` | `delete` or `d` |
+| `notebook` | `move-cell-down` | `J` | `alt+shift+down` |
+| `notebook` | `move-cell-up` | `K` | `alt+shift+up` |
+| `notebook` | `name-cell` | `t` | `n` |
+| `notebook` | `paste-cell` | `p` | `v` |
+| `notebook` | `redo-cell-change` | `Z` | `ctrl+y` or `ctrl+shift+z` |
+| `notebook` | `set-cell-kind` | `c` | `k` |
+| `notebook` | `undo-cell-change` | `u` | `ctrl+z` |
+| `builder` | `cursor-down` | `down` or `j` | `down` |
+| `builder` | `cursor-up` | `up` or `k` | `up` |
+| `builder` | `drop-row` | `x` | `delete` or `x` |
+| `builder` | `next-table` | `right` or `l` | `right` |
+| `builder` | `previous-table` | `left` or `h` | `left` |
+
 ## Dialog
 
 `[keys.dialog]`
@@ -64,16 +168,22 @@ Each card uses only its own actions, so two rows in this table can share a key w
 
 On the notebooks card, `new-connection`, `edit-connection` and `delete-connection` add, rename and delete a notebook.
 
-The file picker has fixed keys:
+The file picker uses the cursor keys of `list`, and `open-directory` and `leave-directory` of `dialog`. It also has fixed keys:
 
 | Key | Action |
 | --- | --- |
-| Up, Down, `k`, `j`, `Ctrl+P`, `Ctrl+N` | Move the cursor |
-| PageUp, PageDown, `K`, `J` | Move one page |
-| Home, End, `g`, `G` | Go to the first or the last row |
-| Left, Backspace, `h` | Open the parent directory |
-| Right, `l` | Open the directory under the cursor |
+| Up, Down | Move the cursor |
+| PageUp, PageDown | Move one page |
+| Home, End | Go to the first or the last row |
+| Left, Backspace | Open the parent directory |
+| Right | Open the directory under the cursor |
 | Enter | Open the directory, or choose the file |
+| / | Filter the current directory |
+| ~ | Go to the home directory |
+| . (period) | Show or hide dotfiles |
+| Space | In a folder picker, choose the folder under the cursor |
+
+A folder picker, such as the notebook directory of the settings, has a `✓ use this folder` row at the top.
 
 | Action | Key |
 | --- | --- |
@@ -89,6 +199,8 @@ The file picker has fixed keys:
 | `copy-value` | `ctrl+a` or `y` |
 | `delete-connection` | `d` |
 | `discard-changes` | `x` |
+| `duplicate-connection` | `c` |
+| `switch-connection` | `ctrl+n` |
 | `edit-cell` | `e` |
 | `edit-connection` | `e` |
 | `filter-connections` | `/` |
@@ -125,6 +237,7 @@ The file picker has fixed keys:
 | `scroll-forward` | `pagedown` |
 | `scroll-left` | `left` |
 | `scroll-right` | `right` |
+| `search-settings` | `/` |
 | `send-question` | `return` |
 | `set-default` | `ctrl+d` |
 | `set-empty` | `ctrl+e` |
@@ -136,6 +249,7 @@ The file picker has fixed keys:
 | `stop-session` | `x` |
 | `test-connection` | `ctrl+t` |
 | `toggle-idle-sessions` | `i` |
+| `toggle-json-tree` | `ctrl+t` |
 | `toggle-statements` | `s` |
 | `toggle-value` | `space` |
 | `toggle-whole-word` | `alt+w` |
@@ -210,6 +324,7 @@ See [editing SQL](usage.md#editing-sql) for search, replacement, completion, and
 | `focus-previous-pane` | `shift+tab` |
 | `focus-result` | `alt+p r` |
 | `focus-sidebar` | `alt+p s` |
+| `go-to-connection` | `ctrl+digit` |
 | `move-tab-left` | `alt+shift+up` |
 | `move-tab-right` | `alt+shift+down` |
 | `move-tab-to-other-side` | `alt+p m` |
@@ -224,6 +339,7 @@ See [editing SQL](usage.md#editing-sql) for search, replacement, completion, and
 | `next-view` | `.` |
 | `notebook-run-policy` | `alt+o p` |
 | `open-picker` | `ctrl+n` |
+| `open-sql-file` | `alt+o o` |
 | `previous-connection` | `{` or `alt+left` |
 | `previous-statement` | `;` |
 | `previous-tab` | `[` or `alt+up` |
@@ -235,18 +351,26 @@ See [editing SQL](usage.md#editing-sql) for search, replacement, completion, and
 | `run-at-cursor` | `ctrl+r` |
 | `run-batch` | `alt+r` |
 | `save-query` | `ctrl+p` |
+| `save-sql-file` | `alt+o s` |
+| `save-sql-file-as` | `alt+o S` |
 | `select-view` | `digit` |
 | `send-to-ai` | `alt+i` |
 | `show-activity` | `alt+o a` |
+| `show-connection-info` | `alt+o i` |
+| `switch-database` | `alt+o d` |
 | `show-ai-chat` | `ctrl+i` |
 | `show-help` | `?` |
 | `show-history` | `ctrl+t` |
 | `show-notebooks` | `alt+o n` |
 | `write-notebook-report` | `alt+o r` |
+| `write-notebook-html` | `alt+o h` |
+| `write-notebook-json` | `alt+o j` |
+| `write-cell-csv` | `alt+o c` |
 | `show-palette` | `ctrl+k` |
 | `show-saved` | `ctrl+q` |
 | `show-themes` | `alt+o t` |
 | `toggle-autocommit` | `ctrl+o` |
+| `toggle-editor` | `alt+q` |
 | `toggle-result` | `alt+d` |
 | `toggle-sidebar` | `alt+s` |
 | `toggle-split-view` | `alt+v` |

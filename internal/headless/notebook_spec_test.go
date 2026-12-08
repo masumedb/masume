@@ -251,6 +251,9 @@ func TestRunNotebookPlansAWriteCellWithoutTheWriteFlag(t *testing.T) {
 	if !strings.Contains(written, "\"nodes\"") {
 		t.Errorf("the plan wrote %q, wanted the nodes of the plan", written)
 	}
+	if strings.Contains(written, `"analyzed":true`) {
+		t.Errorf("notebook --explain must not run EXPLAIN ANALYZE: %q", written)
+	}
 }
 
 // A cell outside the selection is never run, so a reference it cannot resolve stops nothing.

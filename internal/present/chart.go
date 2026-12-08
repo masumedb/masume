@@ -1,11 +1,13 @@
 package present
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/masumedb/masume/internal/core"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/query"
 )
 
@@ -37,7 +39,7 @@ func BuildChartRows(
 	for index, row := range rows {
 		held := ChartRow{Label: strconv.Itoa(index + 1)}
 		if labelAt >= 0 && labelAt < len(row) {
-			held.Label = SafeText(
+			held.Label = format.SafeText(
 				core.CollapseWhitespace(core.FormatCell(row[labelAt], "")))
 		}
 		if valueAt >= len(row) {
@@ -48,7 +50,7 @@ func BuildChartRows(
 			continue
 		}
 		held.Value = number
-		held.Written = GroupDigits(SafeText(core.FormatCell(row[valueAt], "")))
+		held.Written = format.GroupDigits(format.SafeText(core.FormatCell(row[valueAt], "")))
 		built = append(built, held)
 	}
 	if len(built) == 0 {
@@ -147,15 +149,79 @@ func BuildChartBars(rows []ChartRow, labelWidth, barWidth int) []string {
 	return lines
 }
 
+// ChartSlice is one slice of a pie chart.
+type ChartSlice struct {
+	Label   string
+	Written string
+	// Share is the part of the total the slice covers, from 0 to 1.
+	Share float64
+	// Rest is true for the one slice that covers the rows past the limit.
+	Rest bool
+}
+
+// BuildChartSlices returns the slices of a pie chart: one per row, and past the limit one
+// slice for the rest of the rows. It returns the reason the rows cannot be drawn as a pie.
+func BuildChartSlices(rows []ChartRow, limit int) ([]ChartSlice, string) {
+	total := 0.0
+	for _, row := range rows {
+		if row.Value < 0 {
+			return nil, "a pie chart cannot draw a value below zero"
+		}
+		total += row.Value
+	}
+	if total <= 0 {
+		return nil, "the values add up to zero"
+	}
+	kept := rows
+	if limit > 1 && len(rows) > limit {
+		kept = rows[:limit-1]
+	}
+	built := make([]ChartSlice, 0, len(kept)+1)
+	for _, row := range kept {
+		built = append(built, ChartSlice{Label: row.Label, Written: row.Written, Share: row.Value / total})
+	}
+	if len(kept) < len(rows) {
+		rest := 0.0
+		for _, row := range rows[len(kept):] {
+			rest += row.Value
+		}
+		built = append(built, ChartSlice{
+			Label:   format.FormatCount(int64(len(rows)-len(kept))) + " more rows",
+			Written: format.FormatChartValue(rest), Share: rest / total, Rest: true,
+		})
+	}
+	return built, ""
+}
+
+// BuildChartShareBars returns one share bar per slice as plain text.
+func BuildChartShareBars(pieces []ChartSlice, labelWidth, barWidth int) []string {
+	lines := make([]string, 0, len(pieces))
+	for _, slice := range pieces {
+		filled := resolveBarCells(slice.Share, 1, barWidth)
+		bar := strings.Repeat(meterFilled, filled) + strings.Repeat(meterEmpty, max(barWidth-filled, 0))
+		lines = append(lines,
+			FitText(TruncateText(slice.Label, labelWidth-1), labelWidth)+bar+"  "+
+				format.FormatChartShare(slice.Share))
+	}
+	return lines
+}
+
 // ReadChartValue reads one cell of a result as a number.
 func ReadChartValue(value any) (float64, bool) {
 	switch held := value.(type) {
 	case nil:
 		return 0, false
 	case float64:
+		if math.IsNaN(held) || math.IsInf(held, 0) {
+			return 0, false
+		}
 		return held, true
 	case float32:
-		return float64(held), true
+		v := float64(held)
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return v, true
 	case int:
 		return float64(held), true
 	case int32:
@@ -180,13 +246,8 @@ func ReadChartValue(value any) (float64, bool) {
 // readChartNumber reads text as a number.
 func readChartNumber(written string) (float64, bool) {
 	value, err := strconv.ParseFloat(strings.TrimSpace(written), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 		return 0, false
 	}
 	return value, true
-}
-
-// FormatChartValue returns one number as a reader sees it.
-func FormatChartValue(value float64) string {
-	return GroupDigits(strconv.FormatFloat(value, 'f', -1, 64))
 }

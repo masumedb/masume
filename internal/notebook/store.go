@@ -1,9 +1,7 @@
 package notebook
 
 import (
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -68,64 +66,34 @@ func ReadName(path string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-// List returns every notebook of the project, of the user, and of the extra directories.
-func List(projectFile string, extra []string) []Entry {
-	entries := []Entry{}
-	entries = append(entries, listDirectory(ResolveProjectDirectory(projectFile), OriginProject)...)
-	entries = append(entries, listDirectory(ResolvePersonalDirectory(), OriginPersonal)...)
-	for _, directory := range extra {
-		entries = append(entries, listDirectory(
-			core.ExpandHomePath(directory), OriginExtra)...)
+// ResolveOrigin returns where a path is kept.
+func ResolveOrigin(projectFile, path string) Origin {
+	directory := filepath.Dir(path)
+	if project := ResolveProjectDirectory(projectFile); project != "" && directory == project {
+		return OriginProject
 	}
-	slices.SortStableFunc(entries, func(left, right Entry) int {
-		return strings.Compare(left.Name, right.Name)
-	})
-	return entries
+	if directory == ResolvePersonalDirectory() {
+		return OriginPersonal
+	}
+	return OriginExtra
 }
 
-// listDirectory returns the notebooks of one directory.
-func listDirectory(directory string, origin Origin) []Entry {
-	if directory == "" {
-		return nil
+// ResolveSaveDirectory returns the directory a notebook of a plain name is written to.
+func ResolveSaveDirectory(projectFile string) string {
+	if project := ResolveProjectDirectory(projectFile); project != "" {
+		return project
 	}
-	found, err := os.ReadDir(directory)
-	if err != nil {
-		return nil
-	}
-	entries := make([]Entry, 0, len(found))
-	for _, file := range found {
-		if file.IsDir() || !strings.HasSuffix(file.Name(), FileSuffix) {
-			continue
-		}
-		path := filepath.Join(directory, file.Name())
-		entry := Entry{Name: ReadName(path), Path: path, Origin: origin}
-		if info, statErr := file.Info(); statErr == nil {
-			entry.ChangedAt = info.ModTime()
-		}
-		if book, readErr := Read(path); readErr == nil {
-			entry.Title = book.Title
-			entry.Cells = len(book.Cells)
-			entry.Writes = book.CountWriteCells()
-		}
-		entries = append(entries, entry)
-	}
-	return entries
+	return ResolvePersonalDirectory()
 }
 
-// Read reads one notebook file.
-func Read(path string) (Notebook, error) {
-	text, err := os.ReadFile(core.ExpandHomePath(path))
-	if err != nil {
-		return Notebook{}, err
+// ResolveWrittenPath reads a typed name as a name or as a path.
+func ResolveWrittenPath(projectFile, written string) string {
+	expanded := core.ExpandHomePath(written)
+	if strings.ContainsRune(expanded, filepath.Separator) {
+		if !strings.HasSuffix(expanded, FileSuffix) {
+			expanded += FileSuffix
+		}
+		return expanded
 	}
-	return Parse(string(text)), nil
-}
-
-// Save writes the notebook, and makes the directory of the file where it is missing.
-func Save(path string, book Notebook) error {
-	full := core.ExpandHomePath(path)
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		return err
-	}
-	return core.WriteFileWholly(full, []byte(Write(book)), 0o600)
+	return ResolvePath(ResolveSaveDirectory(projectFile), written)
 }

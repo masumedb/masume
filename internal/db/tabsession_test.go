@@ -199,11 +199,16 @@ func (session *recordingSession) Close() error {
 type gatedOpener struct {
 	calls *[]string
 	gate  chan struct{}
-	opens atomic.Int32
-	fails bool
+	// entered is closed when an open reaches the gate, where it is not nil.
+	entered chan struct{}
+	opens   atomic.Int32
+	fails   bool
 }
 
 func (opener *gatedOpener) open(context.Context) (Session, error) {
+	if opener.entered != nil {
+		close(opener.entered)
+	}
 	<-opener.gate
 	opener.opens.Add(1)
 	if opener.fails {
@@ -285,15 +290,12 @@ func TestAFailedBackgroundOpenIsTriedAgainByTheNextRun(t *testing.T) {
 
 func TestClosingATabDuringAnOpenClosesTheOpenedSession(t *testing.T) {
 	calls := []string{}
-	opener := &gatedOpener{calls: &calls, gate: make(chan struct{})}
+	opener := &gatedOpener{calls: &calls, gate: make(chan struct{}), entered: make(chan struct{})}
 	tab := NewTabSession(&recordingSession{name: "shared", calls: &calls}, opener.open)
 	tab.ClaimOpen()
 	opened := make(chan error, 1)
 	go func() { opened <- tab.OpenAhead(context.Background()) }()
-	for tab.opening.TryLock() {
-		tab.opening.Unlock()
-		runtime.Gosched()
-	}
+	<-opener.entered
 
 	_ = tab.Close()
 	close(opener.gate)

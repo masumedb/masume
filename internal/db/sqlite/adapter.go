@@ -40,6 +40,7 @@ type sqliteSession struct {
 	db.SessionFacts
 
 	file        *sql.DB
+	conn        *sql.Conn
 	transaction db.TransactionMark
 	// mainQueue reserves the single connection for each operation, including a complete staged transaction.
 	mainQueue *db.CallQueue
@@ -69,14 +70,34 @@ type rawRead struct {
 	columns []db.ResultColumn
 }
 
+// readSqliteBinaryFlags marks BLOB/BINARY columns so ScanRow preserves []byte instead of converting valid UTF-8 bytes to string.
+func readSqliteBinaryFlags(types []*sql.ColumnType) []bool {
+	flags := make([]bool, len(types))
+	for at, columnType := range types {
+		upper := strings.ToUpper(columnType.DatabaseTypeName())
+		flags[at] = strings.Contains(upper, "BLOB") || strings.Contains(upper, "BINARY") || strings.Contains(upper, "BYTEA")
+	}
+	return flags
+}
+
+// countPlaceholders returns the number of positional `?` markers outside strings and comments.
+func countPlaceholders(sql string, flavour syntax.SyntaxFlavour) int {
+	count := 0
+	for _, token := range syntax.Tokenize(sql, flavour) {
+		if token.Kind == syntax.TokenOperator && sql[token.Start:token.End] == "?" {
+			count++
+		}
+	}
+	return count
+}
+
 // read runs one statement and reads at most cap rows, or every row when cap is below
 // zero.
 func (session *sqliteSession) read(
 	ctx context.Context, statement string, params []any, cap int,
 ) (rawRead, error) {
-	rows, err := session.file.QueryContext(ctx, statement, params...)
+	rows, err := session.conn.QueryContext(ctx, statement, params...)
 	if err != nil {
-		session.markTransactionFailed()
 		return rawRead{}, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -93,10 +114,11 @@ func (session *sqliteSession) read(
 	if typeErr != nil {
 		return rawRead{}, typeErr
 	}
+	binary := readSqliteBinaryFlags(types)
 
 	read := [][]any{}
 	for rows.Next() {
-		values, scanErr := db.ScanRow(rows, len(names))
+		values, scanErr := db.ScanRow(rows, len(names), binary...)
 		if scanErr != nil {
 			return rawRead{}, scanErr
 		}
@@ -106,7 +128,6 @@ func (session *sqliteSession) read(
 		}
 	}
 	if rows.Err() != nil {
-		session.markTransactionFailed()
 		return rawRead{}, rows.Err()
 	}
 
@@ -150,17 +171,24 @@ func (session *sqliteSession) RunQuery(
 	}
 
 	read := rawRead{}
-	for at, statement := range statements {
+	paramOffset := 0
+	for at, stmt := range statements {
 		cap := -1
 		if at == len(statements)-1 {
 			cap = db.ReadOverscanRowLimit(rowLimit)
 		}
-		// All statements receive the same bound values.
-		one, err := session.read(ctx, statement, params, cap)
+		stmtParams := params
+		if len(statements) > 1 {
+			needed := countPlaceholders(stmt, session.Support.Dialect.Syntax)
+			end := min(paramOffset+needed, len(params))
+			stmtParams = params[paramOffset:end]
+			paramOffset = end
+		}
+		one, err := session.read(ctx, stmt, stmtParams, cap)
 		if err != nil {
 			return db.QueryResult{}, db.WrapDatabaseError(err)
 		}
-		session.markTransactionFromStatement(statement)
+		session.markTransactionFromStatement(stmt)
 		read = one
 	}
 
@@ -203,7 +231,7 @@ func (session *sqliteSession) CheckStatement(
 	}
 	defer giveBack()
 
-	prepared, err := session.file.PrepareContext(ctx, statement)
+	prepared, err := session.conn.PrepareContext(ctx, statement)
 	if err == nil {
 		_ = prepared.Close()
 		return db.StatementProblem{}, false
@@ -226,9 +254,8 @@ func (session *sqliteSession) StreamQuery(
 	}
 	defer giveBack()
 
-	rows, err := session.file.QueryContext(ctx, statement, params...)
+	rows, err := session.conn.QueryContext(ctx, statement, params...)
 	if err != nil {
-		session.markTransactionFailed()
 		return 0, err
 	}
 	defer func() { _ = rows.Close() }()
@@ -244,12 +271,13 @@ func (session *sqliteSession) StreamQuery(
 	if typeErr != nil {
 		return 0, typeErr
 	}
+	binary := readSqliteBinaryFlags(types)
 
 	var columns []db.ResultColumn
 	batcher := db.NewRowBatcher(batchSize, onBatch)
 
 	for rows.Next() {
-		values, scanErr := db.ScanRow(rows, len(names))
+		values, scanErr := db.ScanRow(rows, len(names), binary...)
 		if scanErr != nil {
 			return batcher.CountRows(), scanErr
 		}
@@ -261,7 +289,6 @@ func (session *sqliteSession) StreamQuery(
 		}
 	}
 	if rows.Err() != nil {
-		session.markTransactionFailed()
 		return batcher.CountRows(), rows.Err()
 	}
 	if columns == nil {
@@ -307,7 +334,7 @@ func (session *sqliteSession) BeginTransaction(ctx context.Context) error {
 	}
 	defer giveBack()
 
-	if _, err := session.file.ExecContext(ctx, "begin"); err != nil {
+	if _, err := session.conn.ExecContext(ctx, "begin"); err != nil {
 		return db.WrapDatabaseError(err)
 	}
 	session.transaction.WriteState(db.TransactionOpen)
@@ -321,7 +348,7 @@ func (session *sqliteSession) CommitTransaction(ctx context.Context) error {
 	}
 	defer giveBack()
 
-	if _, err := session.file.ExecContext(ctx, "commit"); err != nil {
+	if _, err := session.conn.ExecContext(ctx, "commit"); err != nil {
 		return db.WrapDatabaseError(err)
 	}
 	session.transaction.WriteState(db.TransactionNone)
@@ -336,7 +363,7 @@ func (session *sqliteSession) RollbackTransaction(ctx context.Context) error {
 	}
 	defer giveBack()
 
-	_, err := session.file.ExecContext(ctx, "rollback")
+	_, err := session.conn.ExecContext(ctx, "rollback")
 	session.transaction.WriteState(db.TransactionNone)
 	if err != nil && !strings.Contains(db.DescribeError(err), "no transaction") {
 		return db.WrapDatabaseError(err)
@@ -351,18 +378,21 @@ func (session *sqliteSession) ApplyChanges(ctx context.Context, changes []db.Cha
 	}
 	defer giveBack()
 
+	if session.transaction.ReadState() == db.TransactionFailed {
+		return db.NewDatabaseError("the current transaction failed; roll it back before applying changes")
+	}
 	return db.ApplyChangesInTransaction(ctx, changes, db.ChangeApplication{
 		JoinsUserTransaction: session.transaction.ReadState() == db.TransactionOpen,
 		Begin: func(ctx context.Context) error {
-			_, err := session.file.ExecContext(ctx, "begin")
+			_, err := session.conn.ExecContext(ctx, "begin")
 			return err
 		},
 		Commit: func(ctx context.Context) error {
-			_, err := session.file.ExecContext(ctx, "commit")
+			_, err := session.conn.ExecContext(ctx, "commit")
 			return err
 		},
 		Rollback: func(ctx context.Context) error {
-			_, err := session.file.ExecContext(ctx, "rollback")
+			_, err := session.conn.ExecContext(ctx, "rollback")
 			return err
 		},
 		Apply: func(ctx context.Context, change db.Change) error {
@@ -370,12 +400,12 @@ func (session *sqliteSession) ApplyChanges(ctx context.Context, changes []db.Cha
 			if err != nil {
 				return err
 			}
-			_, execErr := session.file.ExecContext(ctx, statement.SQL, statement.Params...)
+			_, execErr := session.conn.ExecContext(ctx, statement.SQL, statement.Params...)
 			return execErr
 		},
 		CountMatches: db.BuildGuardCounter(
 			func(ctx context.Context, sql string, params ...any) db.ScanOneRow {
-				return session.file.QueryRowContext(ctx, sql, params...)
+				return session.conn.QueryRowContext(ctx, sql, params...)
 			}),
 		ReportFailed: func(error) { session.markTransactionFailed() },
 	})
@@ -388,10 +418,13 @@ func (session *sqliteSession) Ping(ctx context.Context) error {
 		return nil
 	}
 	defer giveBack()
-	return session.file.PingContext(ctx)
+	return session.conn.PingContext(ctx)
 }
 
 func (session *sqliteSession) Close() error {
+	if session.conn != nil {
+		_ = session.conn.Close()
+	}
 	return session.file.Close()
 }
 
@@ -473,13 +506,19 @@ func (adapter *sqliteAdapter) Connect(
 	// One connection retains the transaction and session pragmas.
 	file.SetMaxOpenConns(1)
 
-	if pingErr := file.PingContext(ctx); pingErr != nil {
+	conn, connErr := file.Conn(ctx)
+	if connErr != nil {
+		_ = file.Close()
+		return nil, db.WrapDatabaseMessage(db.BuildConnectMessage(profile, connErr), connErr)
+	}
+	if pingErr := conn.PingContext(ctx); pingErr != nil {
+		_ = conn.Close()
 		_ = file.Close()
 		return nil, db.WrapDatabaseMessage(db.BuildConnectMessage(profile, pingErr), pingErr)
 	}
 
 	serverVersion := "unknown"
-	row := file.QueryRowContext(ctx, "select sqlite_version() as version")
+	row := conn.QueryRowContext(ctx, "select sqlite_version() as version")
 	var written string
 	if row.Scan(&written) == nil && written != "" {
 		serverVersion = written
@@ -499,7 +538,7 @@ func (adapter *sqliteAdapter) Connect(
 			},
 			Support: support,
 		},
-		file: file, mainQueue: db.NewCallQueue(),
+		file: file, conn: conn, mainQueue: db.NewCallQueue(),
 	}, nil
 }
 

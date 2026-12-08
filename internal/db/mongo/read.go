@@ -2,6 +2,7 @@ package mongo
 
 import (
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -466,13 +467,16 @@ func BuildWriteValue(value core.CellValue, dataType string) (any, error) {
 			return nil, core.NewEditError("invalid ObjectId; use 24 hexadecimal characters")
 		}
 		return held, nil
-	case TypeInt, TypeLong:
+	case TypeInt:
+		held, err := strconv.ParseInt(strings.TrimSpace(written), 10, 32)
+		if err != nil {
+			return nil, core.NewEditError("this field requires a 32-bit integer")
+		}
+		return int32(held), nil
+	case TypeLong:
 		held, err := strconv.ParseInt(strings.TrimSpace(written), 10, 64)
 		if err != nil {
 			return nil, core.NewEditError("this field requires an integer")
-		}
-		if dataType == TypeInt {
-			return int32(held), nil
 		}
 		return held, nil
 	case TypeDouble:
@@ -536,7 +540,20 @@ func BuildIdentityFilter(value any, dataType string) (bson.D, error) {
 	if value == nil {
 		return nil, core.NewEditError("cannot edit the row: the document identity is missing")
 	}
+	if doc, isDoc := value.(core.DocumentValue); isDoc {
+		parsed, err := ReadValue(doc.Text)
+		if err != nil {
+			return nil, core.NewEditError("invalid composite document identity: " + err.Error())
+		}
+		return bson.D{{Key: IdentityField, Value: parsed}}, nil
+	}
+	if raw, isBytes := value.([]byte); isBytes {
+		return bson.D{{Key: IdentityField, Value: bson.Binary{Data: raw}}}, nil
+	}
 	if dataType == TypeObjectID {
+		if oid, isOID := value.(bson.ObjectID); isOID {
+			return bson.D{{Key: IdentityField, Value: oid}}, nil
+		}
 		text, isText := value.(string)
 		if !isText {
 			return nil, core.NewEditError("invalid document ObjectId")
@@ -546,6 +563,15 @@ func BuildIdentityFilter(value any, dataType string) (bson.D, error) {
 			return nil, core.NewEditError("invalid document ObjectId")
 		}
 		return bson.D{{Key: IdentityField, Value: held}}, nil
+	}
+	if dataType == TypeDecimal {
+		if text, isText := value.(string); isText {
+			held, err := bson.ParseDecimal128(strings.TrimSpace(text))
+			if err != nil {
+				return nil, core.NewEditError("invalid decimal document identity")
+			}
+			return bson.D{{Key: IdentityField, Value: held}}, nil
+		}
 	}
 	return bson.D{{Key: IdentityField, Value: value}}, nil
 }
@@ -678,8 +704,16 @@ func BuildInsertValue(written any, dataType string) (any, error) {
 	case float64:
 		switch dataType {
 		case TypeInt:
+			if math.IsNaN(held) || math.IsInf(held, 0) || math.Trunc(held) != held ||
+				held < math.MinInt32 || held > math.MaxInt32 {
+				return nil, core.NewEditError("this field requires a 32-bit integer")
+			}
 			return int32(held), nil
 		case TypeLong:
+			if math.IsNaN(held) || math.IsInf(held, 0) || math.Trunc(held) != held ||
+				held < math.MinInt64 || held >= math.MaxInt64 {
+				return nil, core.NewEditError("this field requires a 64-bit integer")
+			}
 			return int64(held), nil
 		}
 		return held, nil

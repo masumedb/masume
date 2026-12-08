@@ -540,3 +540,19 @@ func TestBuildProfileFromTargetTakesTheTLSPort(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildProfileFromTargetDoesNotLeakPasswordOnMalformedDSN(t *testing.T) {
+	for _, raw := range []string{
+		"host=db password=supersecret badtoken",
+		"host=db password=my supersecret",
+		"unknown=1 password=supersecret",
+	} {
+		_, err := cfg.BuildProfileFromTarget(raw)
+		if err == nil {
+			t.Fatalf("BuildProfileFromTarget(%q) succeeded, want error", raw)
+		}
+		if strings.Contains(err.Error(), "supersecret") {
+			t.Errorf("BuildProfileFromTarget(%q) leaked password in error: %v", raw, err)
+		}
+	}
+}

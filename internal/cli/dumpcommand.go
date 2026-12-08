@@ -138,7 +138,7 @@ func parseDumpArguments(argv []string, command string) (dumpInvocation, error) {
 			held.drops = true
 		case strings.HasPrefix(argument, "-") && argument != "-":
 			return dumpInvocation{}, failArgument(
-				"unknown masume " + command + " option: " + argument)
+				"unknown " + program + " " + command + " option: " + argument)
 		default:
 			positional = append(positional, argument)
 		}
@@ -171,10 +171,10 @@ func finishDumpInvocation(
 	case 2:
 		held.target, held.path = positional[0], positional[1]
 	case 0:
-		return dumpInvocation{}, failArgument("masume " + command + " requires a file")
+		return dumpInvocation{}, failArgument(program + " " + command + " requires a file")
 	default:
 		return dumpInvocation{}, failArgument(
-			"masume " + command + " accepts at most two positional arguments; received " +
+			program + " " + command + " accepts at most two positional arguments; received " +
 				strconv.Itoa(len(positional)))
 	}
 	if held.target != "" && held.profileName != "" {
@@ -211,7 +211,7 @@ func resolveDumpProfile(
 		return cfg.Profile{}, err
 	}
 	if start == nil {
-		return cfg.Profile{}, failArgument("masume " + command +
+		return cfg.Profile{}, failArgument(program + " " + command +
 			" requires a connection: a target, --profile, or $DATABASE_URL")
 	}
 	return *start, nil
@@ -221,13 +221,13 @@ func resolveDumpProfile(
 func loadCommandConfig() cfg.LoadedConfig {
 	loaded := cfg.LoadConfigForWorkingDirectory(cfg.ResolveConfigPath())
 	for _, problem := range loaded.Project.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem)
+		fmt.Fprintln(os.Stderr, program+": "+problem)
 	}
 	for _, problem := range loaded.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem.Describe())
+		fmt.Fprintln(os.Stderr, program+": "+problem.Describe())
 	}
 	for _, warning := range loaded.Warnings {
-		fmt.Fprintln(os.Stderr, "masume: "+warning.DescribeWarning())
+		fmt.Fprintln(os.Stderr, program+": "+warning.DescribeWarning())
 	}
 	return loaded
 }
@@ -237,12 +237,12 @@ func openDumpProfile(held dumpInvocation, command string) (cfg.Profile, string, 
 	loaded := loadCommandConfig()
 	profile, err := resolveDumpProfile(held, loaded.Profiles, command)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return cfg.Profile{}, "", 2
 	}
 	password, err := cfg.ResolveProfilePassword(profile)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return cfg.Profile{}, "", headless.CodeConnection
 	}
 	return profile, password, headless.CodeOK
@@ -252,12 +252,12 @@ func openDumpProfile(held dumpInvocation, command string) (cfg.Profile, string, 
 func runDumpCommand(argv []string) int {
 	held, err := parseDumpArguments(argv, "dump")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
-		fmt.Fprintln(os.Stderr, "run masume dump --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
+		fmt.Fprintln(os.Stderr, "run "+program+" dump --help for usage")
 		return 2
 	}
 	if held.help {
-		fmt.Println(dumpUsage)
+		fmt.Println(nameProgram(dumpUsage))
 		return 0
 	}
 
@@ -283,17 +283,17 @@ func runDumpCommand(argv []string) int {
 func runRestoreCommand(argv []string) int {
 	held, err := parseDumpArguments(argv, "restore")
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
-		fmt.Fprintln(os.Stderr, "run masume restore --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
+		fmt.Fprintln(os.Stderr, "run "+program+" restore --help for usage")
 		return 2
 	}
 	if held.help {
-		fmt.Println(restoreUsage)
+		fmt.Println(nameProgram(restoreUsage))
 		return 0
 	}
 	if len(held.tables) > 0 || held.schema != "" || held.drops {
 		fmt.Fprintln(os.Stderr,
-			"masume: masume restore takes no --schema, --table or --drop")
+			program+": "+program+" restore takes no --schema, --table or --drop")
 		return 2
 	}
 

@@ -26,6 +26,15 @@ func (session *sqlserverSession) ListSchemas(ctx context.Context) ([]string, err
 	return schemas, nil
 }
 
+// ListDatabases returns the online databases of the server the login can open.
+func (session *sqlserverSession) ListDatabases(ctx context.Context) ([]string, error) {
+	rows, _, err := session.ReadNamedRows(ctx, listDatabasesSQL)
+	if err != nil {
+		return nil, err
+	}
+	return db.ReadNameColumn(rows), nil
+}
+
 func (session *sqlserverSession) ListTables(ctx context.Context) ([]db.TableRef, error) {
 	rows, _, err := session.ReadNamedRows(ctx, listTablesSQL)
 	if err != nil {
@@ -167,6 +176,42 @@ func (session *sqlserverSession) ListRelationships(
 	if err != nil {
 		return nil, err
 	}
+	return readRelationships(rows), nil
+}
+
+func (session *sqlserverSession) ListTableTriggers(
+	ctx context.Context, table db.TableRef,
+) ([]db.SchemaObject, error) {
+	target := session.Support.Dialect.BuildQualifiedName(table.Qualified())
+	rows, _, err := session.ReadNamedRows(ctx, listTableTriggersSQL, target)
+	if err != nil {
+		return nil, db.WrapDatabaseOperation("reading the triggers", err)
+	}
+	triggers := make([]db.SchemaObject, 0, len(rows))
+	for _, row := range rows {
+		schema := db.ReadAnyText(row["schema"])
+		name := db.ReadAnyText(row["name"])
+		triggers = append(triggers, db.SchemaObject{
+			Schema: schema, Name: name, Kind: db.ObjectTrigger,
+			Detail: db.ReadAnyText(row["detail"]), Events: db.ReadAnyText(row["events"]),
+			Identity: schema + "." + name,
+		})
+	}
+	return triggers, nil
+}
+
+func (session *sqlserverSession) ListTableReferrers(
+	ctx context.Context, table db.TableRef,
+) ([]db.Relationship, error) {
+	target := session.Support.Dialect.BuildQualifiedName(table.Qualified())
+	rows, _, err := session.ReadNamedRows(ctx, listTableReferrersSQL, target)
+	if err != nil {
+		return nil, err
+	}
+	return readRelationships(rows), nil
+}
+
+func readRelationships(rows []map[string]any) []db.Relationship {
 	relationships := make([]db.Relationship, 0, len(rows))
 	for _, row := range rows {
 		relationships = append(relationships, db.Relationship{
@@ -174,7 +219,7 @@ func (session *sqlserverSession) ListRelationships(
 			Schema:     db.ReadAnyText(row["schema"]), Table: db.ReadAnyText(row["table"]),
 		})
 	}
-	return relationships, nil
+	return relationships
 }
 
 func (session *sqlserverSession) ListIndexes(

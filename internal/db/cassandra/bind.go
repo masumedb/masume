@@ -82,17 +82,30 @@ func castParameter(value any, held gocql.TypeInfo) (any, error) {
 
 // castInteger returns a whole number as the width of its column.
 func castInteger(written string, held gocql.TypeInfo) (any, error) {
-	read, err := strconv.ParseInt(strings.TrimSpace(written), 10, 64)
-	if err != nil {
-		return nil, wrapCast(err, written, held)
-	}
+	trimmed := strings.TrimSpace(written)
 	switch held.Type() {
 	case gocql.TypeInt:
+		read, err := strconv.ParseInt(trimmed, 10, 32)
+		if err != nil {
+			return nil, wrapCast(err, written, held)
+		}
 		return int(read), nil
 	case gocql.TypeSmallInt:
+		read, err := strconv.ParseInt(trimmed, 10, 16)
+		if err != nil {
+			return nil, wrapCast(err, written, held)
+		}
 		return int16(read), nil
 	case gocql.TypeTinyInt:
+		read, err := strconv.ParseInt(trimmed, 10, 8)
+		if err != nil {
+			return nil, wrapCast(err, written, held)
+		}
 		return int8(read), nil
+	}
+	read, err := strconv.ParseInt(trimmed, 10, 64)
+	if err != nil {
+		return nil, wrapCast(err, written, held)
 	}
 	return read, nil
 }

@@ -19,9 +19,9 @@ type parameterMark struct {
 }
 
 // readParameterMarks finds :name parameters, excluding :: casts and adjacent object keys such as {a:true}.
-func readParameterMarks(sql string) []parameterMark {
+func readParameterMarks(sql string, flavour syntax.SyntaxFlavour) []parameterMark {
 	tokens := []syntax.Token{}
-	for _, token := range syntax.Tokenize(sql, syntax.FlavourStandard) {
+	for _, token := range syntax.Tokenize(sql, flavour) {
 		if token.Kind != syntax.TokenComment {
 			tokens = append(tokens, token)
 		}
@@ -51,9 +51,14 @@ func readParameterMarks(sql string) []parameterMark {
 
 // FindQueryParameters returns unique parameters in statement order.
 func FindQueryParameters(sql string) []string {
+	return FindQueryParametersIn(sql, syntax.FlavourStandard)
+}
+
+// FindQueryParametersIn returns unique parameters in statement order using the dialect syntax.
+func FindQueryParametersIn(sql string, flavour syntax.SyntaxFlavour) []string {
 	seen := map[string]bool{}
 	names := []string{}
-	for _, mark := range readParameterMarks(sql) {
+	for _, mark := range readParameterMarks(sql, flavour) {
 		key := strings.ToLower(mark.name)
 		if seen[key] {
 			continue
@@ -84,12 +89,12 @@ func newParameterError(format string, parts ...any) error {
 
 // rewriteParameterMarks replaces every mark by what `write` returns for its value.
 func rewriteParameterMarks(
-	sql string, values map[string]any, write func(any) string,
+	sql string, flavour syntax.SyntaxFlavour, values map[string]any, write func(any) string,
 ) (string, error) {
 	var written strings.Builder
 	cursor := 0
 
-	for _, mark := range readParameterMarks(sql) {
+	for _, mark := range readParameterMarks(sql, flavour) {
 		key := strings.ToLower(mark.name)
 		value, held := values[key]
 		if !held {
@@ -108,7 +113,7 @@ func BindQueryParameters(
 	sql string, values map[string]any, dialect *query.Dialect, firstParamIndex int,
 ) (EffectiveStatement, error) {
 	bound := query.NewBoundValues(dialect, firstParamIndex)
-	written, err := rewriteParameterMarks(sql, values, bound.Bind)
+	written, err := rewriteParameterMarks(sql, dialect.Syntax, values, bound.Bind)
 	if err != nil {
 		return EffectiveStatement{}, err
 	}
@@ -119,7 +124,10 @@ func BindQueryParameters(
 func InlineQueryParameters(
 	sql string, values map[string]any, dialect *query.Dialect,
 ) (string, error) {
-	return rewriteParameterMarks(sql, values, func(value any) string {
+	return rewriteParameterMarks(sql, dialect.Syntax, values, func(value any) string {
+		if value == nil {
+			return "null"
+		}
 		return build.RenderLiteral(value, dialect, "")
 	})
 }
@@ -138,7 +146,11 @@ func InlineBoundParameters(sql string, params []any, dialect *query.Dialect) (st
 			continue
 		}
 		written.WriteString(sql[cursor:token.Start])
-		written.WriteString(build.RenderLiteral(params[next], dialect, ""))
+		if params[next] == nil {
+			written.WriteString("null")
+		} else {
+			written.WriteString(build.RenderLiteral(params[next], dialect, ""))
+		}
 		cursor, next = token.End, next+1
 	}
 	if next != len(params) {

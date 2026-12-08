@@ -90,6 +90,12 @@ Child values override inherited palette entries, colours, and syntax properties.
 
 `[ui.palette]`, `[ui.colors]`, and `[ui.syntax]` in the user configuration override the selected theme, and still apply after a theme change.
 
+## Import a VS Code theme
+
+The Import a VS Code theme palette command reads a VS Code colour theme file and writes a new theme file to the themes directory. The command asks for the path. The file may have comments and trailing commas.
+
+The import reads `colors` and `tokenColors`, then reloads the theme files. The new theme name is the theme `name` in lower case, with a number added when a theme already has that name. A dark theme extends `ayu-dark`, and a light theme extends `ayu-light`. The import reports each colour and highlight with no value in the file. Those keep the value of the parent theme. `include` is not read.
+
 ## Colour names
 
 | Name | Meaning |

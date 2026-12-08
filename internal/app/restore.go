@@ -83,6 +83,9 @@ func buildRestoredTab(id int, saved hist.SavedTab, buildPreview PreviewBuilder) 
 		return tab
 	}
 	tab := NewQueryTab(id, saved.SQL)
+	if saved.Identity != "" {
+		tab.BindFile(saved.Identity, saved.State.FileText)
+	}
 	applySavedState(tab, saved.State)
 	return tab
 }
@@ -112,6 +115,9 @@ func applySavedState(tab *Tab, state hist.SavedTabState) {
 	tab.Sort = state.Sort
 	tab.Filter = state.Filter
 	tab.PaneHeight = state.PaneHeight
+	if state.EditorShown != nil && tab.TogglesEditor() {
+		tab.EditorShown = *state.EditorShown
+	}
 	if state.Caret > 0 && state.Caret <= len(tab.Editor.Text) {
 		tab.Editor.Caret = state.Caret
 		tab.Editor.Anchor = state.Caret
@@ -146,6 +152,10 @@ func buildSavedTab(tab *Tab) hist.SavedTab {
 		Caret: tab.Editor.Caret, Sort: tab.Sort, Filter: tab.Filter,
 		PaneHeight: tab.PaneHeight,
 	}
+	if tab.TogglesEditor() && tab.EditorShown != (tab.Kind == TabQuery) {
+		shown := tab.EditorShown
+		state.EditorShown = &shown
+	}
 	switch tab.Kind {
 	case TabTable:
 		return hist.SavedTab{
@@ -177,7 +187,10 @@ func buildSavedTab(tab *Tab) hist.SavedTab {
 			State: state,
 		}
 	}
-	return hist.SavedTab{Kind: "query", SQL: tab.Editor.Text, State: state}
+	if tab.File != "" {
+		state.FileText = tab.FileText
+	}
+	return hist.SavedTab{Kind: "query", SQL: tab.Editor.Text, Identity: tab.File, State: state}
 }
 
 // describeBuilderSignature returns the text signature of a builder, so a change to its
@@ -273,6 +286,17 @@ func readSavedJoinColumns(columns []string, single string) []string {
 	return []string{single}
 }
 
+// IsStoredTabs is true where a DescribeTabs signature is the signature of the tabs written
+// last.
+func (connection *Connection) IsStoredTabs(signature string) bool {
+	return signature == connection.storedTabs
+}
+
+// KeepStoredTabs keeps the DescribeTabs signature of the tabs written last.
+func (connection *Connection) KeepStoredTabs(signature string) {
+	connection.storedTabs = signature
+}
+
 // DescribeTabs returns a text signature of the active index, tab identities, and editor contents.
 func (connection *Connection) DescribeTabs() string {
 	var written strings.Builder
@@ -280,7 +304,8 @@ func (connection *Connection) DescribeTabs() string {
 	for _, tab := range connection.Tabs {
 		written.WriteString("\x00" + strconv.Itoa(tab.ID) + "\x00" + string(tab.Kind) + "\x00" +
 			tab.Table.Schema + "." + tab.Table.Name + "\x00" +
-			tab.Object.Schema + "." + tab.Object.Name + "\x00" + tab.Editor.Text)
+			tab.Object.Schema + "." + tab.Object.Name + "\x00" + tab.Editor.Text +
+			"\x00" + tab.File + "\x00" + tab.FileText + "\x00" + strconv.FormatBool(tab.EditorShown))
 		if tab.Builder != nil {
 			written.WriteString(describeBuilderSignature(tab.Builder))
 		}

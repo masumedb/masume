@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/masumedb/masume/internal/ai"
 	"github.com/masumedb/masume/internal/cfg"
@@ -84,8 +85,12 @@ func (choice modelChoice) offersModels() bool {
 	return choice.optionID != "" || choice.inSession
 }
 
+// cancelGrace is how long askQuestion waits for an agent to acknowledge session/cancel
+// before returning so closeChild can terminate a hung subprocess.
+const cancelGrace = 2 * time.Second
+
 // start runs the agent as a child process and opens the connection to it.
-func (held *Agent) start(hooks ai.RunHooks) (*exec.Cmd, *session, error) {
+func (held *Agent) start(ctx context.Context, hooks ai.RunHooks) (*exec.Cmd, *session, error) {
 	child := exec.Command(held.settings.Command, held.settings.Args...)
 	child.Dir = held.cwd
 	child.Env = append(os.Environ(), held.settings.Env...)
@@ -108,9 +113,12 @@ func (held *Agent) start(hooks ai.RunHooks) (*exec.Cmd, *session, error) {
 		return nil, nil, describeStartFailure(held.settings, err)
 	}
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	open := &session{
 		hooks: hooks, steps: map[string]bool{}, served: held.served,
-		servers: held.readServerNames(), ctx: context.Background(),
+		servers: held.readServerNames(), ctx: ctx,
 	}
 	open.connection = openConnection(input, handlers{
 		callMe:   open.answerRequest,
@@ -141,12 +149,11 @@ func (held *Agent) Reply(
 ) (ai.RunResult, error) {
 	result := ai.RunResult{FinishReason: ai.FinishUnknown}
 
-	child, open, err := held.start(hooks)
+	child, open, err := held.start(ctx, hooks)
 	if err != nil {
 		return result, err
 	}
 	defer closeChild(child)
-	open.ctx = ctx
 
 	if err := held.startSession(ctx, open); err != nil {
 		return result, err
@@ -196,7 +203,7 @@ func (held *Agent) startSession(ctx context.Context, open *session) error {
 	if opened.SessionID == "" {
 		return errors.New("the agent opened a session with no id")
 	}
-	open.id = opened.SessionID
+	open.setID(opened.SessionID)
 	open.models = readModelChoice(opened)
 	return held.chooseModel(ctx, open)
 }
@@ -274,7 +281,7 @@ func ListModels(ctx context.Context, settings cfg.AiAgentSettings) ([]ModelOptio
 	// The list is read from the session, so the agent is started without a model set.
 	held.settings.Model = ""
 
-	child, open, err := held.start(RunLogHooks())
+	child, open, err := held.start(ctx, RunLogHooks())
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +300,7 @@ func ListModels(ctx context.Context, settings cfg.AiAgentSettings) ([]ModelOptio
 func RunLogHooks() ai.RunHooks {
 	return ai.RunHooks{
 		StartTextBlock: func() {}, AppendText: func(string) {},
-		StartToolStep: func(string) {}, FinishToolStep: func() {},
+		StartToolStep: func(string, string) {}, FinishToolStep: func(string) {},
 		LogEvent: ai.LogEvent,
 	}
 }
@@ -366,9 +373,15 @@ func (held *Agent) askQuestion(
 		result.Usage = readUsage(answered.Usage)
 		return result, nil
 	case <-ctx.Done():
-		// The agent stops its work and answers the question it was asked.
-		_ = open.connection.notify(methodCancel, cancelNotification{SessionID: open.id})
-		<-room
+		// The agent stops its work and answers the question it was asked. Bound the wait
+		// so a hung or unresponsive subprocess cannot deadlock cancellation and leak.
+		_ = open.connection.notify(methodCancel, cancelNotification{SessionID: open.readID()})
+		timer := time.NewTimer(cancelGrace)
+		select {
+		case <-room:
+		case <-timer.C:
+		}
+		timer.Stop()
 		result.ReceivedChars = open.readChars()
 		result.FinishReason = ai.FinishStop
 		return result, nil
@@ -401,6 +414,18 @@ func (open *session) readChars() int {
 	return open.chars
 }
 
+func (open *session) setID(id string) {
+	open.guard.Lock()
+	open.id = id
+	open.guard.Unlock()
+}
+
+func (open *session) readID() string {
+	open.guard.Lock()
+	defer open.guard.Unlock()
+	return open.id
+}
+
 // readNotification reads one thing the agent reports while it answers.
 func (open *session) readNotification(method string, params json.RawMessage) {
 	if method != methodSessionUpdate {
@@ -411,7 +436,7 @@ func (open *session) readNotification(method string, params json.RawMessage) {
 		open.hooks.LogEvent("! cannot parse the update: " + err.Error())
 		return
 	}
-	if read.SessionID != open.id {
+	if read.SessionID != open.readID() {
 		return
 	}
 
@@ -458,7 +483,7 @@ func (open *session) startStep(update sessionUpdate) {
 	open.started = false
 	open.guard.Unlock()
 
-	open.hooks.StartToolStep(describeStep(update))
+	open.hooks.StartToolStep(update.ToolCallID, describeStep(update))
 }
 
 // finishStep reports the end of a tool call that started.
@@ -471,7 +496,7 @@ func (open *session) finishStep(update sessionUpdate) {
 	delete(open.steps, update.ToolCallID)
 	open.guard.Unlock()
 	if started {
-		open.hooks.FinishToolStep()
+		open.hooks.FinishToolStep(update.ToolCallID)
 	}
 }
 

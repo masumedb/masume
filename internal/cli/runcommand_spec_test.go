@@ -246,6 +246,15 @@ func TestResolveRunProfileNamesAMissingStatementAfterALoneTarget(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "requires a connection") {
 		t.Errorf("a statement without a connection reports %v", err)
 	}
+
+	_, err = resolveRunProfile(
+		runInvocation{statement: "postgres://ada:supersecret@host/shop"}, nil, noEnvironment)
+	if err == nil || !strings.Contains(err.Error(), "requires a statement") {
+		t.Fatalf("a lone URL target reports %v", err)
+	}
+	if strings.Contains(err.Error(), "supersecret") {
+		t.Errorf("a lone URL target leaked the password: %v", err)
+	}
 }
 
 // With -e set, one positional argument is the connection target. A named profile is already

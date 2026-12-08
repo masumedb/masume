@@ -12,11 +12,11 @@ import (
 
 // FormField is one field of the connection form.
 type FormField struct {
-	Key   string
-	Label string
-	Value string
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Value string `json:"value"`
 	// The allowed values for a choice field.
-	Choices []string
+	Choices []string `json:"choices"`
 }
 
 // buildBlankProfile returns the profile a new connection starts from.
@@ -255,6 +255,8 @@ func BuildFormFields(profile Profile, editing bool, secretStoreNames []string) [
 		},
 		{Key: "group", Label: "group", Value: source.Group},
 		{Key: "description", Label: "description", Value: source.Description},
+		{Key: "color", Label: "color", Value: source.Color},
+		{Key: "icon", Label: "icon", Value: source.Icon},
 		{Key: "aiInstructions", Label: "ai instructions", Value: source.AiInstructions},
 	}
 }
@@ -358,6 +360,14 @@ func BuildProfileFromFields(fields []FormField, source Profile, editing bool) (P
 	built.SecretRef = read("secretRef")
 	built.Group = NormalizeGroup(read("group"))
 	built.Description = read("description")
+	built.Color = read("color")
+	if problem := FindProfileColorProblem(built.Color); problem != "" {
+		return Profile{}, FormError{Reason: problem, Field: "color"}
+	}
+	built.Icon = read("icon")
+	if problem := FindProfileIconProblem(built.Icon); problem != "" {
+		return Profile{}, FormError{Reason: problem, Field: "icon"}
+	}
 	built.AiInstructions = read("aiInstructions")
 	built.DirectConnection = isMongoEngine(engine) && read(directKey) == toggleOn
 	built.SRV = isMongoEngine(engine) && read(srvKey) == toggleOn
@@ -629,6 +639,11 @@ func ParseConnectionURL(text string) (ConnectionURL, bool) {
 		return ConnectionURL{}, false
 	}
 	sslMode := readURLQuery(parsed, sslKeys)
+	if sslMode == "" {
+		if implied, asks := tlsSchemes[strings.ToLower(parsed.Scheme)]; asks {
+			sslMode = string(implied)
+		}
+	}
 	mode, _ := core.FindSSLMode(sslMode)
 	hosts, ports, hostErr := splitHostList(hostList, core.ResolveModeDefaultPort(engine, mode))
 	if hostErr != nil || (len(hosts) > 1 && !takesOtherHosts(engine)) {
@@ -830,6 +845,8 @@ var formFieldLines = map[string]string{
 	"otherHosts":      "more servers as host:port, joined by commas",
 	sshToggleKey:      "connect through an ssh server",
 	"aiInstructions":  "context sent to the AI chat with every request",
+	"color":           "theme colour name, such as accent_alt or info, or #rrggbb",
+	"icon":            "one character, or an icon name such as table or schema",
 }
 
 // DescribeFormField returns the line under the fields: what the value under the caret

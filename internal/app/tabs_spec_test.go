@@ -290,3 +290,16 @@ func writeEmptyFile(path string) error {
 }
 
 func testContext() context.Context { return context.Background() }
+
+func TestBuildTableCopyWritesTheCopyInTheDialectOfTheSession(t *testing.T) {
+	connection := openConnection(t)
+	orders := db.TableRef{Schema: "main", Name: "orders", Kind: db.RelationTable}
+	want := "-- keys, indexes and constraints are not copied\n" +
+		"create table \"main\".\"orders_copy\" as select * from \"main\".\"orders\";"
+	if got := connection.BuildTableCopy(orders, " orders_copy "); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := connection.BuildTableCopy(orders, " "); got != "" {
+		t.Errorf("an empty name wrote %q", got)
+	}
+}

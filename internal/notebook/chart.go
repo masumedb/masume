@@ -1,6 +1,7 @@
 package notebook
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -17,7 +18,12 @@ const (
 	ChartBar ChartShape = "bar"
 	// ChartLine draws every value in one row of blocks.
 	ChartLine ChartShape = "line"
+	// ChartPie draws the share of each row in the total.
+	ChartPie ChartShape = "pie"
 )
+
+// ChartShapes is every shape a chart cell can draw, in the order a form offers them.
+var ChartShapes = []ChartShape{ChartBar, ChartLine, ChartPie}
 
 // ChartSpec is what a chart cell draws.
 type ChartSpec struct {
@@ -44,8 +50,8 @@ func ReadChart(cell Cell) ChartSpec {
 	if value, held := cell.FindAttr("value"); held {
 		spec.Value = value
 	}
-	if kind, held := cell.FindAttr("kind"); held && ChartShape(kind) == ChartLine {
-		spec.Shape = ChartLine
+	if kind, held := cell.FindAttr("kind"); held && slices.Contains(ChartShapes, ChartShape(kind)) {
+		spec.Shape = ChartShape(kind)
 	}
 	if sort, held := cell.FindAttr("sort"); held {
 		spec.SortsByValue = sort == "desc"

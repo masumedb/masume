@@ -36,12 +36,25 @@ func RunStatementWithin(
 		ran <- answer{result: result, err: err}
 	}()
 
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
+	var timerCh <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
 	select {
 	case held := <-ran:
 		return held.result, held.err
-	case <-timer.C:
+	case <-ctx.Done():
+		if session != nil && !session.Capabilities().CancelsByContext {
+			cancelCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), droppedStatementWait)
+			_, _ = session.CancelRunningQuery(cancelCtx)
+			stop()
+		}
+		drop()
+		waitForDroppedStatement(ran)
+		return db.QueryResult{}, ctx.Err()
+	case <-timerCh:
 		// Server cancellation opens a second connection and requires an active context.
 		refusal := stopRunningStatement(ctx, session, timeout)
 		drop()

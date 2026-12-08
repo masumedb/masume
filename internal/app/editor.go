@@ -195,6 +195,9 @@ func (buffer *EditorBuffer) DeleteWordForward() {
 	buffer.hasWanted = false
 }
 
+// IndentWidth is the spaces of one indent step.
+const IndentWidth = 2
+
 // SelectedLineRange returns the selected line range, or the caret line when no selection exists.
 func (buffer *EditorBuffer) SelectedLineRange() (int, int) {
 	start, end := buffer.SelectionRange()
@@ -657,6 +660,36 @@ func standsAlone(text string, start, end int) bool {
 		}
 	}
 	return true
+}
+
+// FindStatement returns the place of a statement in the text, without its closing semicolon,
+// at the match nearest the caret.
+func (buffer *EditorBuffer) FindStatement(statement string) (int, int, bool) {
+	wanted := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(statement), ";"))
+	if wanted == "" {
+		return 0, 0, false
+	}
+	best, found := 0, false
+	for at := 0; ; {
+		next := strings.Index(buffer.Text[at:], wanted)
+		if next < 0 {
+			break
+		}
+		start := at + next
+		if !found || distanceTo(start, buffer.Caret) < distanceTo(best, buffer.Caret) {
+			best, found = start, true
+		}
+		at = start + 1
+	}
+	return best, best + len(wanted), found
+}
+
+// distanceTo returns how far apart two offsets are.
+func distanceTo(offset, other int) int {
+	if offset > other {
+		return offset - other
+	}
+	return other - offset
 }
 
 // SelectRange selects the text between two offsets. A search match calls it.

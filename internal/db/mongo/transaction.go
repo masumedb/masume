@@ -21,8 +21,10 @@ type transactionHolder struct {
 	// The queue serializes transaction session calls.
 	queue *db.CallQueue
 	// guard holds the swap of the open session.
-	guard  sync.Mutex
-	opened *mongo.Session
+	guard       sync.Mutex
+	opened      *mongo.Session
+	openedID    bson.RawValue
+	hasOpenedID bool
 }
 
 func newTransactionHolder() *transactionHolder {
@@ -36,12 +38,22 @@ func (holder *transactionHolder) readOpened() *mongo.Session {
 	return holder.opened
 }
 
+// readOpenedID returns the cached server session ID of the open transaction without racing
+// with EndSession.
+func (holder *transactionHolder) readOpenedID() (bson.RawValue, bool) {
+	holder.guard.Lock()
+	defer holder.guard.Unlock()
+	return holder.openedID, holder.hasOpenedID
+}
+
 // takeOpened returns the open session and clears it, so a transaction is ended once.
 func (holder *transactionHolder) takeOpened() *mongo.Session {
 	holder.guard.Lock()
 	defer holder.guard.Unlock()
 	opened := holder.opened
 	holder.opened = nil
+	holder.openedID = bson.RawValue{}
+	holder.hasOpenedID = false
 	return opened
 }
 
@@ -103,12 +115,15 @@ func (session *mongoSession) BeginTransaction(ctx context.Context) error {
 		return db.WrapDatabaseError(startErr)
 	}
 	if txErr := started.StartTransaction(); txErr != nil {
-		started.EndSession(ctx)
+		endSessionWithTimeout(ctx, started)
 		return db.WrapDatabaseError(txErr)
 	}
 
+	txID, txIDErr := started.ID().LookupErr("id")
 	session.transaction.guard.Lock()
 	session.transaction.opened = started
+	session.transaction.openedID = txID
+	session.transaction.hasOpenedID = txIDErr == nil
 	session.transaction.guard.Unlock()
 	session.transaction.held.WriteState(db.TransactionOpen)
 	return nil
@@ -170,7 +185,7 @@ func (session *mongoSession) endTransaction(
 		return db.NewDatabaseError("no transaction is open")
 	}
 	err := end(opened)
-	opened.EndSession(ctx)
+	endSessionWithTimeout(ctx, opened)
 	session.transaction.held.WriteState(db.TransactionNone)
 	return db.WrapDatabaseError(err)
 }
@@ -202,7 +217,7 @@ func (run *changeRun) begin(ctx context.Context) error {
 		return err
 	}
 	if txErr := started.StartTransaction(); txErr != nil {
-		started.EndSession(ctx)
+		endSessionWithTimeout(ctx, started)
 		return txErr
 	}
 	run.owned = started
@@ -211,12 +226,18 @@ func (run *changeRun) begin(ctx context.Context) error {
 }
 
 func (run *changeRun) commit(ctx context.Context) error {
-	defer run.end(ctx)
-	return run.owned.CommitTransaction(ctx)
+	if err := run.owned.CommitTransaction(ctx); err != nil {
+		return err
+	}
+	run.end(ctx)
+	return nil
 }
 
 func (run *changeRun) rollback(ctx context.Context) error {
 	defer run.end(ctx)
+	if run.owned == nil {
+		return nil
+	}
 	err := run.owned.AbortTransaction(ctx)
 	if err != nil && isAlreadyAborted(err) {
 		return nil
@@ -226,7 +247,7 @@ func (run *changeRun) rollback(ctx context.Context) error {
 
 func (run *changeRun) end(ctx context.Context) {
 	if run.owned != nil {
-		run.owned.EndSession(ctx)
+		endSessionWithTimeout(ctx, run.owned)
 		run.owned = nil
 	}
 }
@@ -239,6 +260,9 @@ func (session *mongoSession) ApplyChanges(ctx context.Context, changes []db.Chan
 	}
 	defer giveBack()
 
+	if session.transaction.held.ReadState() == db.TransactionFailed {
+		return db.NewDatabaseError("the current transaction failed; roll it back before applying changes")
+	}
 	joins := session.transaction.held.ReadState() == db.TransactionOpen
 	if !joins && !session.holdsTransactions {
 		return session.applyEachChange(bound, changes)
@@ -282,9 +306,17 @@ func (session *mongoSession) applyChange(ctx context.Context, change db.Change) 
 	case WriteInsert:
 		_, applyErr = collection.InsertOne(ctx, command.Document)
 	case WriteUpdate:
-		_, applyErr = collection.UpdateOne(ctx, command.Filter, command.Document)
+		var updated *mongo.UpdateResult
+		updated, applyErr = collection.UpdateOne(ctx, command.Filter, command.Document)
+		if applyErr == nil && updated.MatchedCount == 0 {
+			return db.NewDatabaseError("no document matched the filter; the document may have changed or been deleted")
+		}
 	case WriteDelete:
-		_, applyErr = collection.DeleteOne(ctx, command.Filter)
+		var deleted *mongo.DeleteResult
+		deleted, applyErr = collection.DeleteOne(ctx, command.Filter)
+		if applyErr == nil && deleted.DeletedCount == 0 {
+			return db.NewDatabaseError("no document matched the filter; the document may have changed or been deleted")
+		}
 	default:
 		return db.NewDatabaseError("the change command is missing")
 	}

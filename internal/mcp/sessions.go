@@ -119,9 +119,11 @@ func (sessions *Sessions) runOpenAttempt(started *attempt, profile cfg.Profile) 
 
 	started.connection, started.err = openProfileConnection(ctx, profile, sessions.adapters)
 	if started.err != nil {
-		// Remove failed attempts before the next call.
+		// Remove failed attempts before the next call without clobbering a newer attempt.
 		sessions.guard.Lock()
-		delete(sessions.opening, profile.Name)
+		if sessions.opening[profile.Name] == started {
+			delete(sessions.opening, profile.Name)
+		}
 		sessions.guard.Unlock()
 	}
 	close(started.done)

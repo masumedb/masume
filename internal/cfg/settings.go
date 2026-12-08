@@ -199,6 +199,9 @@ type UISettings struct {
 // DefaultNotifyAfter is the run time after which a finished run posts a notification.
 const DefaultNotifyAfter = 10 * time.Second
 
+// SystemThemeName is the theme that follows the colours of the terminal.
+const SystemThemeName = "system"
+
 // DefaultUISettings returns the default interface settings.
 func DefaultUISettings() UISettings {
 	return UISettings{

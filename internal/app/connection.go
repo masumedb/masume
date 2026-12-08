@@ -4,11 +4,13 @@ import (
 	"context"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
+	"github.com/masumedb/masume/internal/format"
 	"github.com/masumedb/masume/internal/notebook"
 	"github.com/masumedb/masume/internal/present"
 	"github.com/masumedb/masume/internal/query/editor"
@@ -29,10 +31,12 @@ const (
 // NoticeTone is the notice display category.
 type NoticeTone string
 
-// Notice categories. Active notices describe current state, such as staged changes.
+// Notice categories. Active notices describe current state, such as staged changes. Done
+// notices report a finished write.
 const (
 	NoticeInfo   NoticeTone = "info"
 	NoticeActive NoticeTone = "active"
+	NoticeDone   NoticeTone = "done"
 	NoticeError  NoticeTone = "error"
 )
 
@@ -129,10 +133,18 @@ func (marks *Marks) VisitSchema(schema string, now time.Time) {
 
 // Connection is one open connection, with the tabs and the state that belong to it.
 type Connection struct {
+	// mu is the lock of the state steps of the services.
+	mu sync.Mutex
+
 	Session db.Session
 	// OpenTabSession opens the session of one tab. With nil, every tab runs on Session.
 	OpenTabSession func(ctx context.Context) (db.Session, error)
-	tabSessions    map[int]*db.TabSession
+	// OpenDatabase opens a session to another database of the same server. With nil, the
+	// connection cannot switch databases.
+	OpenDatabase func(database string) (db.SessionSet, error)
+	// startDatabase is the database of the profile the connection opened with.
+	startDatabase string
+	tabSessions   map[int]*db.TabSession
 	// What was started to reach the server, which is stopped with the connection.
 	PreConnect *cfg.PreConnectHandle
 	Catalog    *Catalog
@@ -148,6 +160,8 @@ type Connection struct {
 	// Restored tabs awaiting their first data request.
 	Unread    map[int]bool
 	nextTabID int
+	// storedTabs is the DescribeTabs signature of the tabs written last.
+	storedTabs string
 	// The last query tab number handed out.
 	queryTabCount int
 	// The increasing snapshot sequence for rejecting stale saves.
@@ -155,16 +169,6 @@ type Connection struct {
 	// Recently closed tabs available for reopening.
 	closed []*Tab
 
-	// The first visible tab index.
-	TabOffset int
-
-	// True while the object tree is drawn. `Alt+S` gives its columns to the grid.
-	SidebarVisible bool
-	// The columns the object tree asks for, which a drag of its border sets. Zero asks for
-	// the width the client opens with.
-	SidebarWidth int
-	// False while the result is hidden and the editor has the whole pane.
-	ResultVisible bool
 	// True when statements use autocommit mode.
 	Autocommit bool
 
@@ -179,10 +183,15 @@ type Connection struct {
 	// covered holds the cards this one was opened over, the outermost first. A card raised
 	// from another card returns to it when it closes.
 	covered []Overlay
-	// The tree of this connection: which rows are folded, and where the cursor is.
+	// The tree of this connection: which rows are folded, and the filter.
 	Tree TreeState
 	// The connection chat and current response state.
 	Chat *Chat
+	// The import, dump or restore form, or nil.
+	Transfer *TransferForm
+	// The last data search that ended, and the count of data searches started.
+	DataSearch          DataSearch
+	dataSearchesStarted int
 	// stopExport is the active export cancellation function.
 	stopExport func()
 	stopImport func()
@@ -269,18 +278,12 @@ func (connection *Connection) FindUndoTab(held HeldUndo) *Tab {
 	return connection.Active()
 }
 
-// TreeState holds the view state of the object tree, which is not application state.
+// TreeState is the folds and the filter of the object tree.
 type TreeState struct {
 	Expanded map[string]bool
-	Cursor   int
-	Offset   int
-	// True after scrolling independently of the cursor.
-	Rolled bool
-	Filter string
+	Filter   string
 	// The schema restriction for the tree filter.
 	FilterScope string
-	// True while the filter field holds the keyboard.
-	Filtering bool
 	// True while the system schemas are folded away.
 	HideSystemSchemas bool
 	// True once the first read seeded the folds.
@@ -292,9 +295,8 @@ func NewConnection(
 	session db.Session, preConnect *cfg.PreConnectHandle, hideSystemSchemas bool,
 ) *Connection {
 	connection := &Connection{
-		Session: session, PreConnect: preConnect,
+		Session: session, PreConnect: preConnect, startDatabase: session.Describe().Profile.Database,
 		Catalog: NewCatalog(), Marks: &Marks{}, Health: HealthOk,
-		SidebarVisible: true, ResultVisible: true,
 		Autocommit: session.Describe().Profile.Autocommit,
 		Tree: TreeState{
 			Expanded: map[string]bool{}, HideSystemSchemas: hideSystemSchemas,
@@ -311,6 +313,12 @@ func NewConnection(
 func (connection *Connection) Profile() cfg.Profile {
 	return connection.Session.Describe().Profile
 }
+
+// Lock takes the lock of the connection state for a step of a service.
+func (connection *Connection) Lock() { connection.mu.Lock() }
+
+// Unlock gives back the lock of the connection state.
+func (connection *Connection) Unlock() { connection.mu.Unlock() }
 
 // Active returns the selected tab, or nil for an empty tab list.
 func (connection *Connection) Active() *Tab {
@@ -438,6 +446,33 @@ func (connection *Connection) ReadTabTransactionState(tab *Tab) db.TransactionSt
 	return held.ReadTransactionState()
 }
 
+// HoldsTabTransaction is true where the session of the tab holds a transaction.
+func (connection *Connection) HoldsTabTransaction(tab *Tab) bool {
+	if !connection.HasTabSessions() {
+		return false
+	}
+	return connection.ReadTabTransactionState(tab) != db.TransactionNone ||
+		(tab.Notebook != nil && tab.Notebook.HoldsTransaction)
+}
+
+// CountUnwrittenWork returns the staged changes of every tab of the connection, and the
+// sessions of the connection that hold a transaction.
+func (connection *Connection) CountUnwrittenWork() (staged int, transactions int) {
+	holds := connection.Session.ReadTransactionState() != db.TransactionNone
+	for _, tab := range connection.Tabs {
+		staged += core.CountChanges(tab.Pending)
+		if connection.HoldsTabTransaction(tab) {
+			transactions++
+			continue
+		}
+		holds = holds || (tab.Notebook != nil && tab.Notebook.HoldsTransaction)
+	}
+	if holds {
+		transactions++
+	}
+	return staged, transactions
+}
+
 // ListOwnBackends returns the server id of each user connection of this client, with its
 // label: the tab title for a tab session, and "connection" for the connection session.
 func (connection *Connection) ListOwnBackends() map[int64]string {
@@ -548,8 +583,15 @@ func (connection *Connection) BeginWrite(tab *Tab, label string) context.Context
 
 // EndWrite takes one running write with this label off.
 func (connection *Connection) EndWrite(label string) {
+	connection.EndTabWrite(nil, label)
+}
+
+// EndTabWrite takes one running write matching both tab and label off, preventing one tab's
+// completion from clearing another tab's active write guard.
+func (connection *Connection) EndTabWrite(tab *Tab, label string) {
+	tabID := findTabID(tab)
 	for at, held := range connection.writes {
-		if held.label == label {
+		if held.label == label && (tab == nil || held.tabID == tabID) {
 			connection.writes = append(connection.writes[:at], connection.writes[at+1:]...)
 			return
 		}
@@ -646,6 +688,12 @@ func (connection *Connection) OpenQueryTab(sql string) *Tab {
 	return connection.showTab(tab)
 }
 
+// AppendQueryTab opens a query tab after the other tabs and puts it on show.
+func (connection *Connection) AppendQueryTab(sql string) *Tab {
+	connection.nextTabID++
+	return connection.appendTab(connection.numberQueryTab(NewQueryTab(connection.nextTabID, sql)))
+}
+
 // OpenNotebook opens a notebook tab. A notebook already open in a tab comes forward.
 func (connection *Connection) OpenNotebook(
 	book notebook.Notebook, path string, origin notebook.Origin,
@@ -692,6 +740,39 @@ func (connection *Connection) OpenTable(table db.TableRef, preview string) *Tab 
 func (connection *Connection) OpenTableInNewTab(table db.TableRef, preview string) *Tab {
 	connection.nextTabID++
 	return connection.showTab(NewTableTab(connection.nextTabID, table, preview))
+}
+
+// OpenRelation opens the table tab of a relation with the plain read of the relation, or a
+// tab of its own with newTab.
+func (connection *Connection) OpenRelation(table db.TableRef, newTab bool) *Tab {
+	preview := connection.ComposeRelationPreview(table)
+	if newTab {
+		return connection.OpenTableInNewTab(table, preview)
+	}
+	return connection.OpenTable(table, preview)
+}
+
+// OpenRelationWithEditor opens the table tab of a relation as OpenRelation does, with the
+// editor shown above the result.
+func (connection *Connection) OpenRelationWithEditor(table db.TableRef) *Tab {
+	tab := connection.OpenRelation(table, false)
+	tab.ShowEditor()
+	return tab
+}
+
+// OpenCatalogRelation opens the table tab of a relation of the catalog, or a tab of its own
+// with newTab. A relation the catalog does not hold opens nothing and returns the notice.
+func (connection *Connection) OpenCatalogRelation(schema, name string, newTab bool) (*Tab, string) {
+	table, known := connection.Catalog.FindTable(schema, name)
+	if !known {
+		return nil, format.TableNotInCatalog + name
+	}
+	return connection.OpenRelation(table, newTab), ""
+}
+
+// ComposeRelationPreview returns the plain read of a relation, the text a new table tab shows.
+func (connection *Connection) ComposeRelationPreview(table db.TableRef) string {
+	return connection.Session.Composer().ComposeRelationRead(table, core.ReadRewrite{}).Display
 }
 
 // OpenTableBeside moves to a tab of the table other than the active tab, or appends a new one.
@@ -771,6 +852,11 @@ func (connection *Connection) WasClosed(id int) bool {
 		}
 	}
 	return false
+}
+
+// CanReopen is true for a tab among the tabs that can be opened again.
+func (connection *Connection) CanReopen(tab *Tab) bool {
+	return slices.Contains(connection.closed, tab)
 }
 
 // ReopenTab opens the tab closed last, with the statement it held.

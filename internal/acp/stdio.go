@@ -83,6 +83,9 @@ func openConnection(output io.Writer, held handlers) *connection {
 // errConnectionClosed is the error of a call that the agent never answered.
 var errConnectionClosed = errors.New("the agent closed the connection")
 
+// errMessageTooLong is the error of a message exceeding maxMessageBytes.
+var errMessageTooLong = errors.New("the agent sent a message exceeding the 4 MiB size limit")
+
 // readUntilEOF reads the agent until the stream ends, then fails every waiting call.
 func (held *connection) readUntilEOF(input io.Reader) {
 	reader := bufio.NewReaderSize(input, 64*1024)
@@ -90,6 +93,11 @@ func (held *connection) readUntilEOF(input io.Reader) {
 
 	for {
 		line, err := readMessageLine(reader)
+		if errors.Is(err, errMessageTooLong) {
+			held.handlers.logLine("! " + err.Error())
+			held.failEveryCall(err)
+			continue
+		}
 		if trimmed := strings.TrimSpace(line); trimmed != "" {
 			held.readOneMessage(trimmed)
 		}
@@ -99,7 +107,7 @@ func (held *connection) readUntilEOF(input io.Reader) {
 	}
 }
 
-// readMessageLine reads one line and drops a line above the message limit.
+// readMessageLine reads one line and reports errMessageTooLong if it exceeds maxMessageBytes.
 func readMessageLine(reader *bufio.Reader) (string, error) {
 	held := strings.Builder{}
 	tooLong := false
@@ -115,6 +123,9 @@ func readMessageLine(reader *bufio.Reader) (string, error) {
 			continue
 		}
 		if tooLong {
+			if err == nil {
+				return "", errMessageTooLong
+			}
 			return "", err
 		}
 		return held.String(), err

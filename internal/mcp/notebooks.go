@@ -8,6 +8,7 @@ import (
 	"github.com/masumedb/masume/internal/cfg"
 	"github.com/masumedb/masume/internal/notebook"
 	"github.com/masumedb/masume/internal/query/statement"
+	"github.com/masumedb/masume/internal/task"
 )
 
 // The notebook tools read files and send no statement. An agent that wants to run a cell
@@ -30,8 +31,8 @@ func buildListNotebooksTool(deps ToolDeps) Tool {
 				}, nil
 			}
 			described := []map[string]any{}
-			for _, entry := range notebook.List(deps.ProjectFile, deps.NotebookPaths) {
-				book, err := notebook.Read(entry.Path)
+			for _, entry := range task.ListNotebooks(deps.ProjectFile, deps.NotebookPaths) {
+				book, err := task.ReadNotebook(entry.Path)
 				if err != nil || !offersNotebook(book, open) {
 					continue
 				}
@@ -67,11 +68,11 @@ func buildReadNotebookTool(deps ToolDeps) Tool {
 				return nil, refuse("%s", DescribeNoOpenProfiles(deps.Config))
 			}
 
-			for _, entry := range notebook.List(deps.ProjectFile, deps.NotebookPaths) {
+			for _, entry := range task.ListNotebooks(deps.ProjectFile, deps.NotebookPaths) {
 				if entry.Name != name {
 					continue
 				}
-				book, err := notebook.Read(entry.Path)
+				book, err := task.ReadNotebook(entry.Path)
 				if err != nil {
 					return nil, refuse("the notebook cannot be read: %s", err.Error())
 				}

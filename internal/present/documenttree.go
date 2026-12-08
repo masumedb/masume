@@ -9,6 +9,7 @@ import (
 
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
+	"github.com/masumedb/masume/internal/format"
 )
 
 // A result displayed as documents. One row of the result is one folded row of the tree. An
@@ -409,7 +410,7 @@ func readNodeScalar(value any, dataType string) core.DocumentScalar {
 		return core.ReadDocumentValue(held)
 	}
 	if value == nil {
-		return core.DocumentScalar{Text: NullDisplay, Type: core.DocumentTypeNull}
+		return core.DocumentScalar{Text: format.NullDisplay, Type: core.DocumentTypeNull}
 	}
 	return core.DocumentScalar{
 		Text: readNodeText(value, dataType), Type: readNodeType(value, dataType),
@@ -421,7 +422,7 @@ func readNodeText(value any, dataType string) string {
 	if value == nil {
 		return ""
 	}
-	return SafeText(core.CollapseWhitespace(core.FormatCell(value, dataType)))
+	return format.SafeText(core.CollapseWhitespace(core.FormatCell(value, dataType)))
 }
 
 // readNodeType returns the type of a value of the result. The result gives the type if the

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/masumedb/masume/internal/cfg"
-
 	"github.com/masumedb/masume/internal/core"
 )
 
@@ -102,4 +101,14 @@ func buildUnknownProfile() cfg.Profile {
 
 func containsText(written, wanted string) bool {
 	return strings.Contains(written, wanted)
+}
+
+func TestAnEngineThatCopiesATableHasADialectThatWritesTheCopy(t *testing.T) {
+	for _, engine := range core.Engines {
+		support := ResolveSupport(engine)
+		if copies := support.Dialect.CopyTable != nil; copies != support.Capabilities.CopiesTable {
+			t.Errorf("%q: the capability is %v, the dialect copy is %v",
+				engine, support.Capabilities.CopiesTable, copies)
+		}
+	}
 }

@@ -112,7 +112,7 @@ func (asker *Asker) AskConfirmation(ctx context.Context, title, body string) boo
 
 	// The answer of the user arrives on the same stream as this call.
 	releaseReader(ctx)
-	said := readsAsYes(asker.waitForAnswer(id, answered))
+	said := readsAsYes(asker.waitForAnswer(ctx, id, answered))
 	if said {
 		asker.logEvent("< ask " + id + " yes")
 	} else {
@@ -121,14 +121,19 @@ func (asker *Asker) AskConfirmation(ctx context.Context, title, body string) boo
 	return said
 }
 
-// waitForAnswer returns the client response or nil after timeout.
-func (asker *Asker) waitForAnswer(id string, answered chan any) any {
+// waitForAnswer returns the client response or nil on cancellation or timeout.
+func (asker *Asker) waitForAnswer(ctx context.Context, id string, answered chan any) any {
 	timer := time.NewTimer(asker.answerTimeout)
 	defer timer.Stop()
 
 	select {
 	case result := <-answered:
 		return result
+	case <-ctx.Done():
+		asker.guard.Lock()
+		delete(asker.waiting, id)
+		asker.guard.Unlock()
+		return nil
 	case <-timer.C:
 		asker.guard.Lock()
 		_, pending := asker.waiting[id]

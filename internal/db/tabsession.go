@@ -187,6 +187,26 @@ func (session *TabSession) ListRelationships(ctx context.Context) ([]Relationshi
 	return session.resolveCatalogSession().ListRelationships(ctx)
 }
 
+func (session *TabSession) ListTableTriggers(
+	ctx context.Context, table TableRef,
+) ([]SchemaObject, error) {
+	held := session.resolveCatalogSession()
+	if scoped, ok := held.(TableCascadeReader); ok {
+		return scoped.ListTableTriggers(ctx, table)
+	}
+	return held.ListSchemaObjects(ctx)
+}
+
+func (session *TabSession) ListTableReferrers(
+	ctx context.Context, table TableRef,
+) ([]Relationship, error) {
+	held := session.resolveCatalogSession()
+	if scoped, ok := held.(TableCascadeReader); ok {
+		return scoped.ListTableReferrers(ctx, table)
+	}
+	return held.ListRelationships(ctx)
+}
+
 func (session *TabSession) DescribeTable(ctx context.Context, table TableRef) (TableDetail, error) {
 	return session.resolveCatalogSession().DescribeTable(ctx, table)
 }

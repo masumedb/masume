@@ -27,7 +27,7 @@ func (session *sqliteSession) readCatalog(
 	}
 	defer giveBack()
 
-	rows, err := session.file.QueryContext(ctx, statement, params...)
+	rows, err := session.conn.QueryContext(ctx, statement, params...)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math/big"
 	"strings"
 )
 
@@ -209,14 +210,20 @@ func WriteJSONValue(value any) string {
 	return strings.TrimSuffix(held.String(), "\n")
 }
 
-// writeJSONNumber preserves integer digits and formats other numbers as float64 values.
+// writeJSONNumber writes the number in its shortest float64 form where that form holds the
+// same value, and as the source text wrote it otherwise.
 func writeJSONNumber(number json.Number) string {
 	written := number.String()
-	if isWholeNumberText(written) {
+	exact, parsed := new(big.Rat).SetString(written)
+	if !parsed {
 		return written
 	}
 	held, err := number.Float64()
 	if err != nil {
+		return written
+	}
+	rounded := new(big.Rat).SetFloat64(held)
+	if rounded == nil || rounded.Cmp(exact) != 0 {
 		return written
 	}
 	shortest, err := json.Marshal(held)
@@ -224,18 +231,4 @@ func writeJSONNumber(number json.Number) string {
 		return written
 	}
 	return string(shortest)
-}
-
-// isWholeNumberText is true for digits with an optional leading minus sign.
-func isWholeNumberText(written string) bool {
-	digits := strings.TrimPrefix(written, "-")
-	if digits == "" {
-		return false
-	}
-	for _, character := range digits {
-		if character < '0' || character > '9' {
-			return false
-		}
-	}
-	return true
 }

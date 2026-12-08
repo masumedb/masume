@@ -24,6 +24,16 @@ func (session *clickhouseSession) ListSchemas(ctx context.Context) ([]string, er
 	return schemas, nil
 }
 
+// ListDatabases returns the databases of the server, without the ones it holds for itself.
+func (session *clickhouseSession) ListDatabases(ctx context.Context) ([]string, error) {
+	statement, params := buildSchemasSQL("")
+	rows, _, err := session.readNamedRows(ctx, statement, params...)
+	if err != nil {
+		return nil, err
+	}
+	return db.ReadNameColumn(rows), nil
+}
+
 func (session *clickhouseSession) ListTables(ctx context.Context) ([]db.TableRef, error) {
 	statement, params := buildTablesSQL(session.Descriptor.Profile.Database)
 	rows, _, err := session.readNamedRows(ctx, statement, params...)

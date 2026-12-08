@@ -3,6 +3,7 @@ package app
 import (
 	"testing"
 
+	"github.com/masumedb/masume/internal/chatrun"
 	"github.com/masumedb/masume/internal/hist"
 )
 
@@ -65,6 +66,24 @@ func TestAFailedRunLeavesNoEmptyTurn(t *testing.T) {
 	}
 }
 
+// Two calls that run at once each finish by their own id, in the order they end.
+func TestTwoCallsAtOnceFinishByTheirIDs(t *testing.T) {
+	chat := NewChat()
+	chat.StartTurn("describe orders and customers", "")
+
+	chat.StartStep("call-1", "describing orders")
+	chat.StartStep("call-2", "describing customers")
+	chat.FinishStep("call-1")
+	chat.FinishStep("call-2")
+
+	reply := chat.Messages[len(chat.Messages)-1]
+	for at, part := range reply.Parts {
+		if !part.Done {
+			t.Errorf("part %d is still running: %+v", at, part)
+		}
+	}
+}
+
 // A reply holds its calls where they happened, between the blocks of text around them, so
 // the turn reads in the order the model worked.
 func TestAReplyHoldsItsCallsWhereTheyHappened(t *testing.T) {
@@ -72,11 +91,11 @@ func TestAReplyHoldsItsCallsWhereTheyHappened(t *testing.T) {
 	chat.StartTurn("how many orders are unpaid", "")
 
 	chat.AppendDelta("Let me look.")
-	chat.StartStep("listing the tables")
-	chat.FinishStep()
+	chat.StartStep("", "listing the tables")
+	chat.FinishStep("")
 	chat.StartTextBlock()
 	chat.AppendDelta("Two tables.")
-	chat.StartStep("reading the columns of orders")
+	chat.StartStep("", "reading the columns of orders")
 
 	reply := chat.Messages[len(chat.Messages)-1]
 	if len(reply.Parts) != 4 {
@@ -108,9 +127,9 @@ func TestAStoppedRunDropsTheCallThatNeverFinished(t *testing.T) {
 	chat.StartTurn("how many orders are unpaid", "")
 	chat.Begin(func() {})
 	chat.AppendDelta("Let me look.")
-	chat.StartStep("listing the tables")
-	chat.FinishStep()
-	chat.StartStep("reading the columns of orders")
+	chat.StartStep("", "listing the tables")
+	chat.FinishStep("")
+	chat.StartStep("", "reading the columns of orders")
 
 	chat.Stopped()
 	reply := chat.Messages[len(chat.Messages)-1]
@@ -129,8 +148,8 @@ func TestAStoppedRunDropsTheCallThatNeverFinished(t *testing.T) {
 func TestAReplyWithACallIsKept(t *testing.T) {
 	chat := NewChat()
 	chat.StartTurn("how many orders are unpaid", "")
-	chat.StartStep("listing the tables")
-	chat.FinishStep()
+	chat.StartStep("", "listing the tables")
+	chat.FinishStep("")
 
 	chat.DropEmptyReply()
 	if len(chat.Messages) != 2 {
@@ -141,7 +160,7 @@ func TestAReplyWithACallIsKept(t *testing.T) {
 func TestAnsweringTheWaitingStatement(t *testing.T) {
 	chat := NewChat()
 	allowed := make(chan bool, 1)
-	chat.Ask(PendingRun{Summary: "writes to the database on prod", SQL: "delete from t"}, allowed)
+	chat.Ask(chatrun.PendingRun{Summary: "writes to the database on prod", SQL: "delete from t"}, allowed)
 	if chat.Pending == nil || chat.Pending.SQL != "delete from t" {
 		t.Fatalf("the waiting statement reads %+v", chat.Pending)
 	}
@@ -189,11 +208,11 @@ func TestDescribeUsage(t *testing.T) {
 	if said := chat.DescribeUsage(); said != "" {
 		t.Errorf("a chat that spent nothing says %q", said)
 	}
-	chat.Usage = ChatUsage{InputTokens: 1234567, OutputTokens: 55}
+	chat.Usage = chatrun.Usage{InputTokens: 1234567, OutputTokens: 55}
 	if said := chat.DescribeUsage(); said != "1,234,567 in / 55 out this session" {
 		t.Errorf("the line reads %q", said)
 	}
-	chat.Usage = chat.Usage.Add(ChatUsage{InputTokens: 100, CachedInputTokens: 1400})
+	chat.Usage = chat.Usage.Add(chatrun.Usage{InputTokens: 100, CachedInputTokens: 1400})
 	if said := chat.DescribeUsage(); said !=
 		"1,234,667 in (1,400 cached) / 55 out this session" {
 		t.Errorf("the line reads %q", said)
@@ -216,7 +235,20 @@ func TestConversationsGoToTheFileAndBack(t *testing.T) {
 		t.Errorf("the conversation on screen reads %d with %d turns",
 			chat.OpenID, len(chat.Messages))
 	}
-	if chat.HasTurn || chat.Offset != 0 {
-		t.Error("the jump of the last conversation was kept")
+}
+
+func TestASaveKeepsNoIDForANewConversation(t *testing.T) {
+	chat := NewChat()
+	chat.StartTurn("a question", "")
+	saved := chat.Generation
+
+	chat.StartNew()
+	chat.KeepSavedID(saved, 0, 7)
+	if chat.OpenID != 0 {
+		t.Fatalf("the new conversation took the ID %d", chat.OpenID)
+	}
+	chat.KeepSavedID(chat.Generation, 0, 8)
+	if chat.OpenID != 8 {
+		t.Errorf("the conversation reads the ID %d", chat.OpenID)
 	}
 }

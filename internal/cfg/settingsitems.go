@@ -146,8 +146,8 @@ const (
 	PageDirectories = "directories"
 )
 
-// AgentSourcePrefix marks a source that is an agent rather than a provider.
-const AgentSourcePrefix = "agent:"
+// AgentSourcePrefix marks a source that is an ACP agent rather than a provider.
+const AgentSourcePrefix = "acp:"
 
 // BuildAgentSource returns the source value of one agent.
 func BuildAgentSource(name string) string { return AgentSourcePrefix + name }
@@ -251,7 +251,7 @@ func buildProviderRows(config AiConfig) []SettingItem {
 // one.
 func buildAgentRows(config AiConfig) []SettingItem {
 	items := make([]SettingItem, 0, len(config.Agents)+1)
-	for _, name := range listAgentNames(config) {
+	for _, name := range config.ListAgentNames() {
 		settings := config.Agents[name]
 		detail := ""
 		switch {
@@ -341,16 +341,6 @@ func describeAgentCount(config AiConfig) string {
 		return config.DefaultAgent
 	}
 	return strconv.Itoa(len(config.Agents))
-}
-
-// listAgentNames returns the agents of the config file, in order.
-func listAgentNames(config AiConfig) []string {
-	names := make([]string, 0, len(config.Agents))
-	for name := range config.Agents {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // buildKeyItems returns the preset and the scopes a chord is bound in.
@@ -468,7 +458,7 @@ func buildAppearanceItems(sources SettingsSources) []SettingItem {
 		{Key: ItemWrapLines, Label: "wrap long lines", Kind: SettingToggle,
 			Value: describeToggle(settings.WrapLines)},
 		{Key: ItemNotifyAfter, Label: "notify after", Kind: SettingText,
-			Detail: "run time for a desktop notification, 0 for none", Unit: "s",
+			Detail: "run time for a notification, 0 for none", Unit: "s",
 			Value: strconv.Itoa(int(settings.NotifyAfter / time.Second))},
 	}
 }
@@ -507,19 +497,40 @@ func buildMcpItems(sources SettingsSources, path []string) []SettingItem {
 	}
 }
 
-// buildConnectionItems returns one row per connection of the config file.
+// The values of the row of one connection on the MCP connections page, besides the access
+// levels.
+const (
+	ServedNot     = "not served"
+	ServedDefault = "default"
+	ServedProject = "served"
+)
+
+// buildConnectionItems returns one row per connection of the config file: whether the MCP
+// server opens it, and the access of its profile. A connection of a project file takes its
+// access from that file.
 func buildConnectionItems(sources SettingsSources) []SettingItem {
 	items := make([]SettingItem, 0, len(sources.Profiles))
 	for _, profile := range sources.Profiles {
 		served := ServesMcpProfile(sources.Mcp, profile.Name)
 		detail := "not served"
+		value := ServedNot
 		if served {
 			detail = "served, " +
 				string(resolveServedAccess(sources.Mcp, profile)) + " access"
+			value = ServedDefault
+			if profile.ProjectFile != "" {
+				value = ServedProject
+			} else if profile.McpAccess != McpUnset {
+				value = string(profile.McpAccess)
+			}
+		}
+		choices := []string{ServedNot, ServedProject}
+		if profile.ProjectFile == "" {
+			choices = append([]string{ServedNot, ServedDefault}, listModeNames(McpAccessLevels[1:])...)
 		}
 		items = append(items, SettingItem{
 			Key: ItemProfilePrefix + profile.Name, Label: profile.Name,
-			Kind: SettingToggle, Detail: detail, Value: describeToggle(served),
+			Kind: SettingChoice, Detail: detail, Value: value, Choices: choices,
 		})
 	}
 	return items
@@ -611,4 +622,38 @@ func FlipSettingValue(value string) string {
 		return toggleOff
 	}
 	return toggleOn
+}
+
+// ReadEditedAgent returns the agent whose page the path opens, or nothing.
+func ReadEditedAgent(path []string) string {
+	if len(path) < 2 || path[0] != PageAgents {
+		return ""
+	}
+	return path[1]
+}
+
+// OfferAgentModels puts the models an agent answered with on its model row, so the row steps
+// through them.
+func OfferAgentModels(items []SettingItem, models []string) []SettingItem {
+	if len(models) == 0 {
+		return items
+	}
+	for at, item := range items {
+		if item.Key != ItemModel {
+			continue
+		}
+		items[at].Kind = SettingChoice
+		items[at].Choices = append([]string{""}, models...)
+	}
+	return items
+}
+
+// FindAddedAgent returns the agent the settings gained.
+func FindAddedAgent(was, built AiConfig) string {
+	for name := range built.Agents {
+		if _, held := was.Agents[name]; !held {
+			return name
+		}
+	}
+	return ""
 }

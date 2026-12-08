@@ -3,6 +3,7 @@ package app
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/masumedb/masume/internal/core"
 	"github.com/masumedb/masume/internal/db"
@@ -73,13 +74,6 @@ type Builder struct {
 	Row     int
 	// Limit is the row limit written into the SQL. Zero writes none.
 	Limit int
-	// Offset is how far the pane has scrolled down its rows, and ColumnOffset how far the
-	// diagram has scrolled along them.
-	Offset       int
-	ColumnOffset int
-	// Rolled is true after the wheel moved the pane. The pane follows the cursor again at
-	// the next move of it.
-	Rolled bool
 }
 
 // NewBuilder returns an empty builder.
@@ -90,16 +84,14 @@ func NewBuilder() *Builder {
 // IsEmpty is true for a builder that holds no table.
 func (builder *Builder) IsEmpty() bool { return len(builder.Tables) == 0 }
 
-// MoveCursor puts the cursor on that table and column, and the pane follows it again.
-func (builder *Builder) MoveCursor(table, column int) {
-	builder.Table, builder.Column, builder.Rolled = table, column, false
+// FocusTable puts the cursor in the tables section, on that table.
+func (builder *Builder) FocusTable(table int) {
+	builder.Section, builder.Table = BuilderTables, table
 }
 
-// Roll moves the pane the wheel turned, down its rows or along them.
-func (builder *Builder) Roll(rows, columns int) {
-	builder.Offset = max(builder.Offset+rows, 0)
-	builder.ColumnOffset = max(builder.ColumnOffset+columns, 0)
-	builder.Rolled = true
+// MoveCursor puts the cursor on that table and column.
+func (builder *Builder) MoveCursor(table, column int) {
+	builder.Table, builder.Column = table, column
 }
 
 // ActiveTable returns the table the cursor stands in.
@@ -119,14 +111,15 @@ func (builder *Builder) ActiveColumn() (*BuilderColumn, bool) {
 	return &table.Columns[builder.Column], true
 }
 
-// AddTable appends a table with an alias of its own and puts the cursor in it.
-func (builder *Builder) AddTable(ref db.TableRef) int {
+// AddTable appends a table with an alias of its own and puts the cursor in it. It returns
+// the index of the table, and true where the table is joined to a table already there.
+func (builder *Builder) AddTable(ref db.TableRef) (int, bool) {
 	builder.Tables = append(builder.Tables, BuilderTable{
 		Ref: ref, Alias: builder.buildAlias(ref.Name), Reading: true,
 	})
 	builder.Table, builder.Column = len(builder.Tables)-1, 0
 	builder.Section = BuilderTables
-	return builder.Table
+	return builder.Table, len(builder.Tables) > 1
 }
 
 // AddJoin joins the table at that index to a table already in the builder.
@@ -152,6 +145,14 @@ func (builder *Builder) FindJoin(table int) (*BuilderJoin, bool) {
 	return nil, false
 }
 
+func firstRune(text string) string {
+	r, _ := utf8.DecodeRuneInString(text)
+	if r == utf8.RuneError && len(text) == 0 {
+		return ""
+	}
+	return string(r)
+}
+
 // buildAlias returns a short alias the builder does not hold yet: the first letter of the
 // name, then the first letters of its parts, then a letter with a number.
 func (builder *Builder) buildAlias(name string) string {
@@ -164,11 +165,11 @@ func (builder *Builder) buildAlias(name string) string {
 	if letters == "" {
 		letters = "t"
 	}
-	candidates := []string{letters[:1]}
+	candidates := []string{firstRune(letters)}
 	initials := ""
 	for _, part := range strings.Split(letters, "_") {
 		if part != "" {
-			initials += part[:1]
+			initials += firstRune(part)
 		}
 	}
 	if initials != "" {

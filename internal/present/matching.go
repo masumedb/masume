@@ -110,9 +110,6 @@ func FindTextSpan(candidate, needle string) (int, int, bool) {
 	return 0, 0, false
 }
 
-// MaskedDisplay is drawn in place of a hidden value.
-const MaskedDisplay = "••••••"
-
 // DefaultMaskedNames match at any position in the name, without case comparison. `pin` is
 // not in the list, because it is a part of `shipping`.
 var DefaultMaskedNames = []string{

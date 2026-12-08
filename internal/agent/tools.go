@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/masumedb/masume/internal/db"
 	"github.com/masumedb/masume/internal/query"
@@ -481,7 +482,36 @@ var explainQuery = ToolDefinition{
 		}
 
 		willAnalyze := askedToAnalyze && canAnalyze
-		plan, err := deps.Session.ExplainQuery(ctx, sql, willAnalyze)
+		var plan db.QueryPlan
+		var err error
+		if willAnalyze {
+			var explainedMu sync.Mutex
+			var explained db.QueryPlan
+			runExplain := func(running context.Context) (db.QueryResult, error) {
+				held, explainErr := deps.Session.ExplainQuery(running, sql, true)
+				explainedMu.Lock()
+				explained = held
+				explainedMu.Unlock()
+				return db.QueryResult{}, explainErr
+			}
+			if session, full := deps.Session.(db.Session); full {
+				_, err = db.RunGuardedRead(ctx, session, sql, func(guarded context.Context) (db.QueryResult, error) {
+					if deps.Runner.Timeout > 0 {
+						return RunStatementWithin(guarded, session, deps.Runner.Timeout, runExplain)
+					}
+					return runExplain(guarded)
+				})
+				if err == nil {
+					explainedMu.Lock()
+					plan = explained
+					explainedMu.Unlock()
+				}
+			} else {
+				plan, err = deps.Session.ExplainQuery(ctx, sql, true)
+			}
+		} else {
+			plan, err = deps.Session.ExplainQuery(ctx, sql, false)
+		}
 		if err != nil {
 			return map[string]any{"error": db.DescribeError(err)}
 		}

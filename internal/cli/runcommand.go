@@ -161,7 +161,7 @@ func parseRunArguments(argv []string) (runInvocation, error) {
 			}
 		case strings.HasPrefix(argument, "-") && argument != "-":
 			return runInvocation{}, failArgument(
-				"unknown masume run option: " + argument)
+				"unknown " + program + " run option: " + argument)
 		default:
 			positional = append(positional, argument)
 		}
@@ -214,7 +214,7 @@ func finishRunInvocation(held runInvocation, positional []string) (runInvocation
 		held.target, held.statement = positional[0], positional[1]
 	default:
 		return runInvocation{}, failArgument(
-			"masume run accepts at most two positional arguments; received " +
+			program + " run accepts at most two positional arguments; received " +
 				strconv.Itoa(len(positional)))
 	}
 
@@ -223,7 +223,7 @@ func finishRunInvocation(held runInvocation, positional []string) (runInvocation
 			"use either --profile or a connection target, not both")
 	}
 	if held.statement == "" && held.statementFile == "" {
-		return runInvocation{}, failArgument("masume run requires a statement or -e FILE")
+		return runInvocation{}, failArgument(program + " run requires a statement or -e FILE")
 	}
 	return held, nil
 }
@@ -247,16 +247,17 @@ func readStatementText(held runInvocation, stdin io.Reader) (string, error) {
 	return string(written), nil
 }
 
-// findLoneTargetArgument returns the one positional argument of the run where it is a
-// connection target rather than a statement.
+// findLoneTargetArgument returns the safe profile name of the one positional argument of
+// the run where it is a connection target rather than a statement.
 func findLoneTargetArgument(held runInvocation) (string, bool) {
 	if held.statement == "" || held.target != "" || held.statementFile != "" {
 		return "", false
 	}
-	if _, err := cfg.BuildProfileFromTarget(held.statement); err != nil {
+	profile, err := cfg.BuildProfileFromTarget(held.statement)
+	if err != nil {
 		return "", false
 	}
-	return held.statement, true
+	return profile.Name, true
 }
 
 // resolveRunProfile resolves a configured profile, a connection target, or $DATABASE_URL.
@@ -272,53 +273,53 @@ func resolveRunProfile(
 	if start == nil {
 		if name, alone := findLoneTargetArgument(held); alone {
 			return cfg.Profile{}, failArgument(
-				"masume run requires a statement after the target " + name)
+				program + " run requires a statement after the target " + name)
 		}
 		return cfg.Profile{}, failArgument(
-			"masume run requires a connection: a target, --profile, or $DATABASE_URL")
+			program + " run requires a connection: a target, --profile, or $DATABASE_URL")
 	}
 	return *start, nil
 }
 
 // runHeadless runs `masume run` and returns the exit code of the process.
-func runHeadless(argv []string) int {
+func runHeadless(argv []string, outIsTerminal bool) int {
 	held, err := parseRunArguments(argv)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
-		fmt.Fprintln(os.Stderr, "run masume run --help for usage")
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
+		fmt.Fprintln(os.Stderr, "run "+program+" run --help for usage")
 		return 2
 	}
 	if held.help {
-		fmt.Println(runUsage)
+		fmt.Println(nameProgram(runUsage))
 		return 0
 	}
 
 	loaded := cfg.LoadConfigForWorkingDirectory(cfg.ResolveConfigPath())
 	for _, problem := range loaded.Project.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem)
+		fmt.Fprintln(os.Stderr, program+": "+problem)
 	}
 	// Report invalid profiles before resolving the requested profile.
 	for _, problem := range loaded.Problems {
-		fmt.Fprintln(os.Stderr, "masume: "+problem.Describe())
+		fmt.Fprintln(os.Stderr, program+": "+problem.Describe())
 	}
 	for _, warning := range loaded.Warnings {
-		fmt.Fprintln(os.Stderr, "masume: "+warning.DescribeWarning())
+		fmt.Fprintln(os.Stderr, program+": "+warning.DescribeWarning())
 	}
 	profile, err := resolveRunProfile(held, loaded.Profiles, os.Getenv)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return 2
 	}
 
 	written, err := readStatementText(held, os.Stdin)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return 2
 	}
 
 	password, err := cfg.ResolveProfilePassword(profile)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "masume: "+err.Error())
+		fmt.Fprintln(os.Stderr, program+": "+err.Error())
 		return headless.CodeConnection
 	}
 
@@ -326,6 +327,6 @@ func runHeadless(argv []string) int {
 		Profile: profile, Password: password, Statement: written,
 		Format: held.format, RowLimit: held.rowLimit,
 		Params: held.params, Explain: held.explain,
-		Out: os.Stdout, Err: os.Stderr,
+		Out: os.Stdout, OutIsTerminal: outIsTerminal, Err: os.Stderr,
 	})
 }

@@ -18,8 +18,6 @@ const notebookUndoDepth = 50
 func (book *Notebook) FocusCell(index int) {
 	book.Focused = core.ClampIndex(index, len(book.Cells))
 	book.Editing = false
-	// The list follows the focused cell again, whatever the wheel rolled to.
-	book.Rolled = false
 }
 
 // StepCell moves the list up or down, and stops at the ends.
@@ -320,6 +318,9 @@ func (book *Notebook) ApplyRunPlan(plan RunPlan) {
 		cell.FirstResult, cell.ResultCount = -1, 0
 	}
 	for index, at := range plan.CellOf {
+		if at < 0 || at >= len(book.Cells) {
+			continue
+		}
 		cell := book.Cells[at]
 		if cell.FirstResult < 0 {
 			cell.FirstResult = index

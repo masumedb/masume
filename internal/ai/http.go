@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,7 +20,30 @@ const maxReportedFailure = 400
 const maxReadFailureBytes = maxReportedFailure * 4
 
 // streamingClient is the shared HTTP client. Transport timeouts apply to connection setup and response headers, without a total request timeout.
-var streamingClient = &http.Client{Transport: buildTransport()}
+var streamingClient = &http.Client{
+	Transport:     buildTransport(),
+	CheckRedirect: stripSecretsOnCrossOriginRedirect,
+}
+
+// stripSecretsOnCrossOriginRedirect enforces the standard redirect limit and removes
+// authentication headers whenever a redirect changes scheme, host, or port.
+func stripSecretsOnCrossOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	origin := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) ||
+		!strings.EqualFold(req.URL.Hostname(), origin.Hostname()) ||
+		req.URL.Port() != origin.Port() {
+		req.Header.Del("x-api-key")
+		req.Header.Del("Authorization")
+		req.Header.Del("Cookie")
+	}
+	return nil
+}
 
 // sendJSON sends one request and returns its body, which the caller reads as a stream.
 func sendJSON(
@@ -141,7 +165,8 @@ type openBlock struct {
 	arguments strings.Builder
 }
 
-// readToolCall preserves raw arguments. Invalid JSON leaves Input empty.
+// readToolCall parses tool arguments. Invalid JSON records ParseError and replaces
+// Arguments with "{}" so subsequent provider turns do not fail with HTTP 400.
 func readToolCall(id, name, arguments string) ToolCall {
 	call := ToolCall{ID: id, Name: name, Arguments: arguments, Input: map[string]any{}}
 	if strings.TrimSpace(arguments) == "" {
@@ -149,8 +174,11 @@ func readToolCall(id, name, arguments string) ToolCall {
 		return call
 	}
 	read := map[string]any{}
-	if err := json.Unmarshal([]byte(arguments), &read); err == nil {
-		call.Input = read
+	if err := json.Unmarshal([]byte(arguments), &read); err != nil {
+		call.ParseError = err.Error()
+		call.Arguments = "{}"
+		return call
 	}
+	call.Input = read
 	return call
 }

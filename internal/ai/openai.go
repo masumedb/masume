@@ -126,9 +126,10 @@ func (held *openaiModel) buildRequest(request Request) openaiRequest {
 
 // The events of the stream, in the form of this protocol.
 type openaiStreamEvent struct {
-	Type  string `json:"type"`
-	Delta string `json:"delta"`
-	Item  *struct {
+	Type   string `json:"type"`
+	ItemID string `json:"item_id"`
+	Delta  string `json:"delta"`
+	Item   *struct {
 		Type      string `json:"type"`
 		ID        string `json:"id"`
 		CallID    string `json:"call_id"`
@@ -251,6 +252,11 @@ func (held *openaiModel) Stream(
 
 // findOpenCall resolves an event item or uses the only open call when the item is unavailable.
 func findOpenCall(building map[string]*openBlock, event openaiStreamEvent) *openBlock {
+	if event.ItemID != "" {
+		if open, held := building[event.ItemID]; held {
+			return open
+		}
+	}
 	if event.Item != nil {
 		if open, held := building[event.Item.ID]; held {
 			return open

@@ -37,6 +37,15 @@ var listSchemasSQL = `
    order by n.nspname
 `
 
+// The databases of the server a session can connect to.
+const listDatabasesSQL = `
+  select datname as name
+    from pg_database
+   where datallowconn
+     and not datistemplate
+   order by datname
+`
+
 var listTablesSQL = `
   select n.nspname as schema,
          c.relname  as name,
@@ -128,6 +137,39 @@ var listRelationshipsSQL = `
    where c.contype = 'f'
      and ` + buildSystemSchemaFilter("sn.nspname") + `
    order by sn.nspname, sc.relname, c.conname
+`
+
+var listTableReferrersSQL = `
+  select c.conname as name,
+         sn.nspname as schema,
+         sc.relname as table,
+         ` + sourceKeyColumnsSQL + ` as columns,
+         tn.nspname as target_schema,
+         tc.relname as target_table,
+         ` + targetKeyColumnsSQL + ` as target_columns,
+         ` + deleteRuleSQL + ` as delete_rule
+    from pg_constraint c
+    join pg_class sc     on sc.oid = c.conrelid
+    join pg_namespace sn on sn.oid = sc.relnamespace
+    join pg_class tc     on tc.oid = c.confrelid
+    join pg_namespace tn on tn.oid = tc.relnamespace
+   where c.confrelid = $1::regclass
+     and c.contype = 'f'
+   order by sn.nspname, sc.relname, c.conname
+`
+
+var listTableTriggersSQL = `
+  select n.nspname as schema,
+         tg.tgname as name,
+         c.relname as detail,
+         tg.oid::text as identity,
+         ` + triggerEventsSQL + ` as events
+    from pg_trigger tg
+    join pg_class c     on c.oid = tg.tgrelid
+    join pg_namespace n on n.oid = c.relnamespace
+   where tg.tgrelid = $1::regclass
+     and not tg.tgisinternal
+   order by tg.tgname
 `
 
 const listRolesSQL = `

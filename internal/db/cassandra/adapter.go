@@ -154,8 +154,15 @@ func (session *cassandraSession) StreamQuery(
 	defer held.Release()
 
 	iterator := held.Iter()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = iterator.Close()
+		}
+	}()
 	columns := readColumns(iterator.Columns())
 	if len(columns) == 0 {
+		closed = true
 		if err := iterator.Close(); err != nil {
 			return 0, db.WrapDatabaseError(err)
 		}
@@ -172,6 +179,7 @@ func (session *cassandraSession) StreamQuery(
 			return batcher.CountRows(), err
 		}
 	}
+	closed = true
 	if err := iterator.Close(); err != nil {
 		return batcher.CountRows(), db.WrapDatabaseError(err)
 	}
